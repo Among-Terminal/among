@@ -16,6 +16,11 @@ GNOME workspace and overview shortcuts consuming them before Among receives
 them. `Alt+Arrow` stays outside that reserved set. This is the application's
 conflict policy, not a probe of the user's desktop bindings.
 
+The divider resize step is 5% of the split, but the resulting position is
+clamped to the same whole-cell minimum the pointer uses: a pane never goes
+below one terminal column or row while the split can hold two cells. Pointer
+and keyboard therefore stop at the same place.
+
 ## How shortcuts are wired
 
 Actions are registered as `gio::SimpleAction`s on the window. Keys are attached

@@ -903,12 +903,12 @@ impl Pane {
     /// The height of one text row in pixels, or zero before the terminal has
     /// been laid out.
     pub fn cell_height(&self) -> i32 {
-        self.state
-            .borrow()
-            .metrics
-            .cell
-            .map(|cell| cell.height)
-            .unwrap_or_default()
+        self.cell_size().map(|cell| cell.height).unwrap_or_default()
+    }
+
+    /// The terminal's cell metrics, or `None` before VTE has reported them.
+    pub fn cell_size(&self) -> Option<CellSize> {
+        self.state.borrow().metrics.cell
     }
 
     /// How far this terminal is scrolled back from its newest output, in lines.

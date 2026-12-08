@@ -228,6 +228,18 @@ Pane drag observations include `pane_drag` (the source pane id or `none`),
 `pane_indicators` (row indices currently showing the pane-destination style).
 They are live observations, not a way to inject a successful pane drop.
 
+Divider observations include `pane_cells` (each terminal's measured
+`columns x rows` cell metrics) and `resize_hint` (`hidden`, or `shown:<text>`
+while a divider is dragged). They let a pointer check compare the hint with the
+settled geometry and confirm it disappears on release.
+
+The ignored tests
+`app::tests::pointer_divider_drag_snaps_to_cells_and_shows_the_hint` and
+`app::tests::double_click_on_a_divider_centres_the_split` drive real pointer
+events on an owned display. They use the live widget allocation, so they do not
+depend on an external window search; `among-tools check-live-resize` keeps its
+keyboard step and is not used for the pointer path.
+
 With self-checks enabled, `among[session-write]` reports
 `checkpoint_submitted=true` when a changed periodic snapshot is queued and
 `final_saved=true` when the final write completes successfully before teardown.

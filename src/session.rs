@@ -104,8 +104,8 @@ impl SavedNode {
                 second,
                 ..
             } => {
-                if !ratio.is_finite() || !(0.05..=0.95).contains(ratio) {
-                    return Err("split ratio must be finite and between 0.05 and 0.95".into());
+                if !ratio.is_finite() || !(0.0 < *ratio && *ratio < 1.0) {
+                    return Err("split ratio must be finite and strictly between 0 and 1".into());
                 }
                 first.validate(depth + 1, ids)?;
                 second.validate(depth + 1, ids)?;
@@ -732,15 +732,27 @@ mod tests {
     #[test]
     fn limits_depth_counts_size_and_ratios() {
         let mut snapshot = fixture();
-        for ratio in [f64::NAN, f64::INFINITY, 0.0, 1.0] {
+        for ratio in [f64::NAN, f64::INFINITY, 0.0, 1.0, -0.1, 1.1] {
             snapshot.workspaces[0].layout = SavedNode::Split {
                 orientation: SavedOrientation::Vertical,
                 ratio,
                 first: Box::new(SavedNode::Pane { id: 1 }),
                 second: Box::new(SavedNode::Pane { id: 2 }),
             };
-            assert!(snapshot.validate().is_err());
+            assert!(snapshot.validate().is_err(), "{ratio} was accepted");
         }
+        // A narrow pane is valid; the layout enforces its own one-cell floor.
+        let mut narrow = fixture();
+        narrow.workspaces[0].layout = SavedNode::Split {
+            orientation: SavedOrientation::Vertical,
+            ratio: 0.03,
+            first: Box::new(SavedNode::Pane { id: 1 }),
+            second: Box::new(SavedNode::Pane { id: 2 }),
+        };
+        narrow.workspaces[0]
+            .directories
+            .push(SavedDirectory { pane: 2, cwd: None });
+        assert!(narrow.validate().is_ok());
         let mut node = SavedNode::Pane { id: 1 };
         for id in 2..=67 {
             node = SavedNode::Split {
