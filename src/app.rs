@@ -6765,6 +6765,9 @@ mod tests {
 
         let frames = frames(&window);
         assert_eq!(frames.len(), 2, "the workspace has two panes");
+        let target = PaneId(2);
+        let shade = shade(&frames[1]);
+        assert!(!shade.is_visible(), "the shade starts hidden");
         let source = descendants(&frames[0])
             .into_iter()
             .find(|widget| widget.has_css_class("pane-header"))
@@ -6811,14 +6814,12 @@ mod tests {
             let x = start_x + (first_x - start_x) * step / 8;
             let y = start_y + (first_y - start_y) * step / 8;
             xdo(&["mousemove", "--window", &id, &x.to_string(), &y.to_string()]);
-            std::thread::sleep(Duration::from_millis(40));
+            std::thread::sleep(Duration::from_millis(50));
             pump();
         }
+        std::thread::sleep(Duration::from_millis(200));
         pump();
 
-        let target = PaneId(2);
-        let shade = shade(&frames[1]);
-        assert!(!shade.is_visible(), "the shade starts hidden");
         for (name, fx, fy) in [
             ("left", 0.15, 0.5),
             ("right", 0.85, 0.5),
@@ -6829,11 +6830,31 @@ mod tests {
             let y = (f64::from(to.y() + to.height() * fy) + sy).round() as i32;
             xdo(&["mousemove", "--window", &id, &x.to_string(), &y.to_string()]);
             pump();
-            let indication = ctx
-                .state
-                .borrow()
-                .pane(target)
-                .and_then(|pane| pane.drop_indication());
+            // A native drag may need a motion inside the target before the
+            // drop target reports its enter; nudge and retry rather than
+            // depending on one exact event.
+            let mut indication = None;
+            for _ in 0..10 {
+                indication = ctx
+                    .state
+                    .borrow()
+                    .pane(target)
+                    .and_then(|pane| pane.drop_indication());
+                if indication == Some(name) {
+                    break;
+                }
+                xdo(&[
+                    "mousemove",
+                    "--window",
+                    &id,
+                    &(x + 1).to_string(),
+                    &y.to_string(),
+                ]);
+                pump();
+                std::thread::sleep(Duration::from_millis(50));
+                xdo(&["mousemove", "--window", &id, &x.to_string(), &y.to_string()]);
+                pump();
+            }
             assert_eq!(indication, Some(name), "the {name} half is indicated");
             assert!(shade.is_visible(), "the {name} shade is visible");
             let bounds = shade.compute_bounds(&frames[1]).unwrap();
@@ -6842,6 +6863,22 @@ mod tests {
                     && (bounds.height() - to.height()).abs() <= 3.0,
                 "the {name} shade covers the whole pane: {bounds:?} vs {to:?}"
             );
+            if name == "left" {
+                let root = std::env::var_os("AMONG_CHECK_ROOT")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(std::env::temp_dir);
+                let screenshot = root.join("drop-indication-left.png");
+                let status = std::process::Command::new("import")
+                    .args(["-window", &id])
+                    .arg(&screenshot)
+                    .status()
+                    .unwrap();
+                assert!(
+                    status.success(),
+                    "the left indication screenshot was captured"
+                );
+                println!("PASS left indication screenshot: {}", screenshot.display());
+            }
         }
 
         xdo(&["mouseup", "1"]);
