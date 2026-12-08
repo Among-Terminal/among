@@ -49,39 +49,49 @@
 
 /* Pending drop ---------------------------------------------------------
  *
- * The half a dragged pane would occupy is shaded, so the result of a drop is
- * known before committing. Dashed dividers mark the boundary the drop would
- * create; the shading alone would be easy to mistake for a focus change. */
+ * The half a dragged pane would occupy is shaded above the terminal, so the
+ * result of a drop is known before committing. A two-pixel boundary line marks
+ * the divider the drop would create; the shading alone would be easy to mistake
+ * for a focus change. The shade is a separate overlay layer because a terminal
+ * paints an opaque background over a frame-level tint. */
 
-.pane-frame.drop-left,
-.pane-frame.drop-right,
-.pane-frame.drop-top,
-.pane-frame.drop-bottom {
-  border-color: @accent_bg_color;
+.pane-drop-shade {
+  background: none;
 }
 
-.pane-frame.drop-left {
+.pane-drop-shade.drop-left,
+.pane-drop-shade.drop-right,
+.pane-drop-shade.drop-top,
+.pane-drop-shade.drop-bottom {
+  background-color: transparent;
+}
+
+.pane-drop-shade.drop-left {
   background-image: linear-gradient(to right,
-    alpha(@accent_bg_color, 0.35) 0%, alpha(@accent_bg_color, 0.35) 50%,
+    alpha(@accent_bg_color, 0.32) 0%, alpha(@accent_bg_color, 0.32) 50%,
     transparent 50%);
+  box-shadow: inset 2px 0 0 @accent_bg_color;
 }
 
-.pane-frame.drop-right {
+.pane-drop-shade.drop-right {
   background-image: linear-gradient(to left,
-    alpha(@accent_bg_color, 0.35) 0%, alpha(@accent_bg_color, 0.35) 50%,
+    alpha(@accent_bg_color, 0.32) 0%, alpha(@accent_bg_color, 0.32) 50%,
     transparent 50%);
+  box-shadow: inset -2px 0 0 @accent_bg_color;
 }
 
-.pane-frame.drop-top {
+.pane-drop-shade.drop-top {
   background-image: linear-gradient(to bottom,
-    alpha(@accent_bg_color, 0.35) 0%, alpha(@accent_bg_color, 0.35) 50%,
+    alpha(@accent_bg_color, 0.32) 0%, alpha(@accent_bg_color, 0.32) 50%,
     transparent 50%);
+  box-shadow: inset 0 2px 0 @accent_bg_color;
 }
 
-.pane-frame.drop-bottom {
+.pane-drop-shade.drop-bottom {
   background-image: linear-gradient(to top,
-    alpha(@accent_bg_color, 0.35) 0%, alpha(@accent_bg_color, 0.35) 50%,
+    alpha(@accent_bg_color, 0.32) 0%, alpha(@accent_bg_color, 0.32) 50%,
     transparent 50%);
+  box-shadow: inset 0 -2px 0 @accent_bg_color;
 }
 
 /* Pane header ---------------------------------------------------------- */
@@ -290,13 +300,6 @@
 .pane-frame.focused.pane-workspace-colour-7 {
   border-color: alpha(#c25ecf, 0.55);
   background-color: alpha(#c25ecf, 0.06);
-}
-
-.pane-frame.focused.drop-left,
-.pane-frame.focused.drop-right,
-.pane-frame.focused.drop-top,
-.pane-frame.focused.drop-bottom {
-  border-color: @accent_bg_color;
 }
 
 /* Plugin content styles -----------------------------------------------
