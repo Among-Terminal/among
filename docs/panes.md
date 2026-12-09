@@ -18,6 +18,25 @@ Directory inheritance during splitting must use the source pane's known cwd;
 spawn confirmation and later OSC 7 updates follow the
 [session storage contract](sessions.md#saving-and-restoring).
 
+## Divider resizing
+
+A divider dragged with the pointer moves in whole terminal cells of the pane
+before it and leaves at least one column or row on each side while the split
+can hold two cells. The application drives that drag itself: GTK's own divider
+drag cannot be snapped without a second position writer, so the pointer
+sequence is claimed on the pane area and the position is set from the snapped
+value. The paned's keyboard action, cursor and accessibility stay in place.
+
+A transient hint beside the divider shows the leading pane's share and its
+column and row count while the drag is in progress; it is not interactive and
+is hidden when the drag ends. Double-clicking a divider returns that split to
+an even division.
+
+The keyboard resize step keeps its 5% step but stops at the same one-cell
+minimum, so pointer and keyboard agree. See `size::snap_position` in
+[size.rs](../src/size.rs) and `install_divider_pointer` in
+[app.rs](../src/app.rs).
+
 ## Header and expansion invariants
 
 The host owns the permanent `#N` identity label and workspace terminal counts.

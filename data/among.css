@@ -110,6 +110,20 @@
   background-repeat: no-repeat, no-repeat;
 }
 
+/* Pointer resize hint -------------------------------------------------
+ *
+ * Shown only while a divider is dragged. It must read over terminal output,
+ * so it uses the platform accent pair rather than a theme background that the
+ * terminal could match. */
+
+.pane-resize-hint {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: @accent_bg_color;
+  color: @accent_fg_color;
+  font-size: 0.9em;
+}
+
 /* Pane header ---------------------------------------------------------- */
 
 /* 1px + 24px + 1px is the 26px a header always was; the 24px content height is

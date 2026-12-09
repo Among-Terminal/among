@@ -338,7 +338,17 @@ impl Pane {
             button.set_tooltip_text(Some("Restore pane"));
             button.update_property(&[gtk::accessible::Property::Label("Restore pane")]);
             button.set_valign(gtk::Align::Center);
-            button.connect_clicked(move |_| callback());
+            // The button belongs to one expansion. A late activation from a
+            // queued click must not act again after the layout has been
+            // restored, even when a generation check would otherwise have to
+            // win a race with it.
+            let used = Rc::new(std::cell::Cell::new(false));
+            button.connect_clicked(move |_| {
+                if used.replace(true) {
+                    return;
+                }
+                callback();
+            });
             header.append(&button);
         }
 
@@ -967,12 +977,12 @@ impl Pane {
     /// The height of one text row in pixels, or zero before the terminal has
     /// been laid out.
     pub fn cell_height(&self) -> i32 {
-        self.state
-            .borrow()
-            .metrics
-            .cell
-            .map(|cell| cell.height)
-            .unwrap_or_default()
+        self.cell_size().map(|cell| cell.height).unwrap_or_default()
+    }
+
+    /// The terminal's cell metrics, or `None` before VTE has reported them.
+    pub fn cell_size(&self) -> Option<CellSize> {
+        self.state.borrow().metrics.cell
     }
 
     /// How far this terminal is scrolled back from its newest output, in lines.

@@ -63,10 +63,70 @@ pub fn terminal_size(pixel_width: i32, pixel_height: i32, cell: CellSize) -> Ter
 /// child's size is the stored ratio of what is left, rounded to whole pixels.
 /// Every place that turns a ratio into pixels uses this, so the divider a
 /// widget is given and the pane shape a split decision sees cannot disagree.
+///
+/// A real divider is allocated by the theme and may be wider than one pixel;
+/// this is the model's shape approximation. The live widget path measures the
+/// divider's actual extent so a ratio read from a widget position maps back to
+/// the same position.
 pub fn split_sizes(total: i32, ratio: f64) -> (i32, i32) {
     let usable = (total - 1).max(0);
     let first = (usable as f64 * ratio.clamp(0.0, 1.0)).round() as i32;
     (first, usable - first)
+}
+
+/// The smallest extent along `orientation` that can show one terminal cell.
+///
+/// A terminal cannot render a partial cell, so a pane below this extent still
+/// reports one cell but cannot show it. Zero or negative metrics are treated as
+/// one pixel rather than as an impossible pane.
+pub fn minimum_cell(cell: CellSize, orientation: crate::tree::Orientation) -> i32 {
+    let extent = match orientation {
+        crate::tree::Orientation::Vertical => cell.width,
+        crate::tree::Orientation::Horizontal => cell.height,
+    };
+    extent.max(1)
+}
+
+/// Snap a divider position to whole terminal cells.
+///
+/// `position` and the result are the leading child's extent along the divider's
+/// axis, in pixels. `children_extent` is the space both children share with the
+/// divider excluded. `min_position` and `max_position` are the widget's own
+/// limits. A `cell` of zero or less means the terminal has not reported metrics
+/// yet; the position is then only clamped.
+///
+/// The result is a whole number of cells and stays inside the widget's limits.
+/// When the split cannot hold one cell on each side, snapping is skipped rather
+/// than forcing a position the widget would reject.
+pub fn snap_position(
+    position: i32,
+    cell: i32,
+    children_extent: i32,
+    min_position: i32,
+    max_position: i32,
+) -> i32 {
+    let clamp = |value: i32| value.clamp(min_position, max_position);
+    if cell <= 0 {
+        return clamp(position);
+    }
+    if children_extent < cell.saturating_mul(2) {
+        return clamp(position);
+    }
+    // The leading pane must keep one whole cell, and the trailing pane must
+    // keep one too. `max_position` already accounts for the trailing child's
+    // own minimum, which may be smaller than a cell.
+    let lower = min_position.max(cell);
+    let upper = max_position.min(children_extent - cell);
+    if lower > upper {
+        return clamp(position);
+    }
+    let first_cell = (lower + cell - 1) / cell;
+    let last_cell = upper / cell;
+    if first_cell > last_cell {
+        return clamp(position);
+    }
+    let wanted = (f64::from(position) / f64::from(cell)).round() as i32;
+    (wanted.clamp(first_cell, last_cell) * cell).clamp(min_position, max_position)
 }
 
 /// The pixel box a pane occupies within a layout of the given size.
@@ -195,6 +255,65 @@ mod tests {
         // No room for a divider, or a ratio outside 0..=1, never goes negative.
         assert_eq!(split_sizes(0, 0.5), (0, 0));
         assert_eq!(split_sizes(101, 1.5), (100, 0));
+    }
+
+    #[test]
+    fn a_divider_position_snaps_to_a_cell_boundary() {
+        // 95px with 9px cells is between 10 and 11 cells; 11 is nearer.
+        assert_eq!(snap_position(95, 9, 400, 0, 400), 99);
+        // 89px is nearer 10 cells than 9.
+        assert_eq!(snap_position(89, 9, 400, 0, 400), 90);
+    }
+
+    #[test]
+    fn a_divider_keeps_one_cell_on_each_side() {
+        // Asking for zero cells leaves the leading side at one whole cell.
+        assert_eq!(snap_position(2, 9, 400, 0, 400), 9);
+        // Asking for everything leaves the trailing side at one whole cell.
+        assert_eq!(snap_position(398, 9, 400, 0, 400), 387);
+    }
+
+    #[test]
+    fn a_split_without_room_for_two_cells_only_clamps() {
+        // 10px cannot hold two 9px cells; the position is not snapped.
+        assert_eq!(snap_position(4, 9, 10, 0, 10), 4);
+        assert_eq!(snap_position(4, 9, 10, 2, 8), 4);
+    }
+
+    #[test]
+    fn unknown_cell_metrics_do_not_snap() {
+        assert_eq!(snap_position(95, 0, 400, 0, 400), 95);
+        assert_eq!(snap_position(-5, 0, 400, 0, 400), 0);
+    }
+
+    #[test]
+    fn a_snapped_position_respects_the_widget_limits() {
+        // The nearest cell boundary above the widget's maximum is not used.
+        assert_eq!(snap_position(395, 9, 400, 0, 391), 387);
+        // The widget's own minimum above the cell floor wins.
+        assert_eq!(snap_position(2, 9, 400, 20, 400), 27);
+    }
+
+    #[test]
+    fn minimum_cell_follows_the_divider_axis() {
+        assert_eq!(
+            minimum_cell(CELL, crate::tree::Orientation::Vertical),
+            CELL.width
+        );
+        assert_eq!(
+            minimum_cell(CELL, crate::tree::Orientation::Horizontal),
+            CELL.height
+        );
+        assert_eq!(
+            minimum_cell(
+                CellSize {
+                    width: 0,
+                    height: 0
+                },
+                crate::tree::Orientation::Vertical
+            ),
+            1
+        );
     }
 
     #[test]

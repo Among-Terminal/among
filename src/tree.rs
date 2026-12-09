@@ -51,11 +51,27 @@ impl Node {
     }
 
     /// The id of the first pane in tree order.
-    #[cfg(test)]
     pub fn first_pane(&self) -> PaneId {
         match self {
             Node::Pane { id } => *id,
             Node::Split { first, .. } => first.first_pane(),
+        }
+    }
+
+    /// The first pane in tree order below the node at `path`.
+    ///
+    /// A split's ratio says nothing about which terminal owns its leading cell
+    /// grid; the first leaf is the pane whose cell metrics define it.
+    pub fn first_pane_at(&self, path: &[usize]) -> Option<PaneId> {
+        match path.first() {
+            None => Some(self.first_pane()),
+            Some(&index) => match self {
+                Node::Split { first, second, .. } => {
+                    let child = if index == 0 { first } else { second };
+                    child.first_pane_at(&path[1..])
+                }
+                Node::Pane { .. } => None,
+            },
         }
     }
 
@@ -316,7 +332,7 @@ impl Node {
     /// Update the ratio of the split that directly contains `pane`.
     #[cfg(test)]
     pub fn set_ratio_for_pane(&mut self, pane: PaneId, ratio: f64) -> bool {
-        let ratio = ratio.clamp(0.05, 0.95);
+        let ratio = ratio.clamp(0.0, 1.0);
         match self {
             Node::Pane { .. } => false,
             Node::Split {
@@ -345,7 +361,7 @@ impl Node {
     /// widget tree carries the path and the ratio is written back by path. That
     /// keeps the tree authoritative without tagging widgets.
     pub fn set_ratio_at(&mut self, path: &[usize], ratio: f64) -> bool {
-        let ratio = ratio.clamp(0.05, 0.95);
+        let ratio = ratio.clamp(0.0, 1.0);
         match path.first() {
             None => match self {
                 Node::Split { ratio: r, .. } => {
@@ -824,9 +840,9 @@ mod tests {
         let mut tree = Node::single_pane(id(1))
             .split_pane(id(1), Orientation::Vertical, id(2))
             .unwrap();
-        tree.set_ratio_for_pane(id(1), 0.0);
+        tree.set_ratio_for_pane(id(1), -0.5);
         match &tree {
-            Node::Split { ratio, .. } => assert!(*ratio >= 0.05),
+            Node::Split { ratio, .. } => assert!((*ratio - 0.0).abs() < 1e-9),
             other => panic!("expected split, got {other:?}"),
         }
     }
@@ -934,7 +950,22 @@ mod tests {
             .split_pane(id(1), Orientation::Vertical, id(2))
             .unwrap();
         tree.set_ratio_at(&[], 0.99);
-        assert!(tree.ratio_at(&[]).unwrap() <= 0.95);
+        assert!((tree.ratio_at(&[]).unwrap() - 0.99).abs() < 1e-9);
+        tree.set_ratio_at(&[], 1.5);
+        assert!((tree.ratio_at(&[]).unwrap() - 1.0).abs() < 1e-9);
+        tree.set_ratio_at(&[], -0.3);
+        assert!(tree.ratio_at(&[]).unwrap().abs() < 1e-9);
+    }
+
+    #[test]
+    fn first_pane_at_follows_the_requested_branch() {
+        // (1 | (2 / 3)): the root's first leaf is 1, the second child's is 2.
+        let tree = three_across();
+        assert_eq!(tree.first_pane_at(&[]), Some(id(1)));
+        assert_eq!(tree.first_pane_at(&[0]), Some(id(1)));
+        assert_eq!(tree.first_pane_at(&[1]), Some(id(2)));
+        assert_eq!(tree.first_pane_at(&[1, 1]), Some(id(3)));
+        assert_eq!(tree.first_pane_at(&[0, 0]), None);
     }
 
     // --- moving a pane (tasks 1.1 - 1.7) ---

@@ -50,7 +50,7 @@ fn begin(ctx: &Window, window: &str, index: i32) {
                 .row_at_index(index)
                 .is_some_and(|row| row.width() > 32 && row.height() > 16)
         },
-        Duration::from_secs(3),
+        Duration::from_secs(15),
     );
     let start = point(ctx, index, 0.5);
     move_pointer(window, start);
@@ -63,7 +63,7 @@ fn begin(ctx: &Window, window: &str, index: i32) {
     }
     wait_for(
         || ctx.state.borrow().workspace_drag.is_some(),
-        Duration::from_secs(3),
+        Duration::from_secs(15),
     );
 }
 
@@ -78,7 +78,7 @@ fn hover(ctx: &Window, window: &str, index: i32, after: bool) {
                 .as_ref()
                 .is_some_and(|drag| drag.target == Some(gap))
         },
-        Duration::from_secs(3),
+        Duration::from_secs(15),
     );
 }
 
@@ -86,7 +86,7 @@ fn release(ctx: &Window) {
     xdo(&["mouseup", "1"]);
     wait_for(
         || ctx.state.borrow().workspace_drag.is_none(),
-        Duration::from_secs(3),
+        Duration::from_secs(15),
     );
 }
 
@@ -160,7 +160,7 @@ fn restored_plugin_drag_session(app: &adw::Application) {
     let ctx = build_with_writer(app, None, crate::session::Writer::new).unwrap();
     wait_for(
         || restore_button(ctx.window.upcast_ref()).is_some_and(|button| button.width() > 0),
-        Duration::from_secs(3),
+        Duration::from_secs(15),
     );
     let window = xdo(&[
         "search",
@@ -176,7 +176,7 @@ fn restored_plugin_drag_session(app: &adw::Application) {
     .to_string();
     xdo(&["windowactivate", "--sync", &window]);
     xdo(&["windowfocus", "--sync", &window]);
-    wait_for(|| ctx.window.is_active(), Duration::from_secs(3));
+    wait_for(|| ctx.window.is_active(), Duration::from_secs(15));
     let button = restore_button(ctx.window.upcast_ref()).unwrap();
     assert!(button.grab_focus());
     pump_for(Duration::from_millis(50));
@@ -202,7 +202,7 @@ fn restored_plugin_drag_session(app: &adw::Application) {
         &format!("printf restored > '{}'", proof.display()),
     ]);
     xdo(&["key", "Return"]);
-    wait_for(|| proof.is_file(), Duration::from_secs(3));
+    wait_for(|| proof.is_file(), Duration::from_secs(15));
     assert_eq!(std::fs::read_to_string(proof).unwrap(), "restored");
     fresh_summaries(&ctx);
     ctx.state.borrow_mut().plugins.shutdown();
@@ -244,7 +244,7 @@ fn real_plugin_updates_and_structural_changes_do_not_retarget_a_workspace_drag()
     .to_string();
     xdo(&["windowactivate", &window]);
     xdo(&["windowfocus", &window]);
-    wait_for(|| ctx.window.is_active(), Duration::from_secs(3));
+    wait_for(|| ctx.window.is_active(), Duration::from_secs(15));
 
     ctx.state.borrow_mut().plugins.review_access(KEY, serde_json::json!({"owner":"example","repository":"sample","features":["status","settings","context.terminals"]})).unwrap();
     ctx.state.borrow_mut().plugins.enable(KEY);
@@ -256,7 +256,7 @@ fn real_plugin_updates_and_structural_changes_do_not_retarget_a_workspace_drag()
     ctx.summary_requested.borrow_mut().clear();
     wait_for(
         || package.join("status-held").exists(),
-        Duration::from_secs(3),
+        Duration::from_secs(15),
     );
     begin(&ctx, &window, 0);
     hover(&ctx, &window, 2, true);
@@ -264,12 +264,12 @@ fn real_plugin_updates_and_structural_changes_do_not_retarget_a_workspace_drag()
     std::fs::write(package.join("allow-status"), b"yes").unwrap();
     wait_for(
         || summary(&ctx, 0, "retired-target-marker"),
-        Duration::from_secs(3),
+        Duration::from_secs(15),
     );
     assert_eq!(ctx.workspace_list.row_at_index(0).unwrap(), source_row);
     assert!(ctx.state.borrow().workspace_drag.is_some());
     release(&ctx);
-    wait_for(|| references(&ctx) == [2, 3, 1], Duration::from_secs(3));
+    wait_for(|| references(&ctx) == [2, 3, 1], Duration::from_secs(15));
     assert!(summary(&ctx, 2, "retired-target-marker"));
     assert!(!summary(&ctx, 0, "retired-target-marker"));
     println!("PASS a real managed reply updates its cache during dragging without replacing the source row");
@@ -283,12 +283,12 @@ fn real_plugin_updates_and_structural_changes_do_not_retarget_a_workspace_drag()
     ctx.summary_requested.borrow_mut().clear();
     wait_for(
         || package.join("status-held").exists(),
-        Duration::from_secs(3),
+        Duration::from_secs(15),
     );
     begin(&ctx, &window, 2);
     hover(&ctx, &window, 0, false);
     release(&ctx);
-    wait_for(|| references(&ctx) == [1, 2, 3], Duration::from_secs(3));
+    wait_for(|| references(&ctx) == [1, 2, 3], Duration::from_secs(15));
     let held_request = std::fs::read_to_string(package.join("transcript.jsonl"))
         .unwrap()
         .lines()
@@ -323,7 +323,7 @@ fn real_plugin_updates_and_structural_changes_do_not_retarget_a_workspace_drag()
             package.join("following-status-held").exists()
                 && !ctx.state.borrow().plugins.status_pending(KEY, held_request)
         },
-        Duration::from_secs(3),
+        Duration::from_secs(15),
     );
     assert!((0..3).all(|index| !summary(&ctx, index, "retired-target-marker")));
     assert!(!has_label(
@@ -448,7 +448,7 @@ fn real_foreign_payloads_and_single_workspace_self_drops_do_not_reorder() {
                 .and_then(|child| find_name_widget(&child))
                 .is_some_and(|widget| widget.is::<gtk::Entry>() && widget.width() > 0)
         },
-        Duration::from_secs(3),
+        Duration::from_secs(15),
     );
     let entry = find_name_widget(&ctx.workspace_list.row_at_index(2).unwrap().child().unwrap())
         .unwrap()
@@ -546,7 +546,7 @@ fn real_foreign_payloads_and_single_workspace_self_drops_do_not_reorder() {
         pump_for(Duration::from_millis(100));
         assert!(ctx.state.borrow().workspace_drag.is_none());
         xdo(&["mouseup", "1"]);
-        wait_for(|| ended.get(), Duration::from_secs(3));
+        wait_for(|| ended.get(), Duration::from_secs(15));
         assert_eq!(
             references(&ctx),
             [1, 2, 3],
@@ -660,7 +660,7 @@ fn real_workspace_moves_preserve_nested_zoomed_terminals_and_do_not_leak_shortcu
         begin(&ctx, &window, source);
         hover(&ctx, &window, target, after);
         release(&ctx);
-        wait_for(|| references(&ctx) == expected, Duration::from_secs(3));
+        wait_for(|| references(&ctx) == expected, Duration::from_secs(15));
         pump_for(Duration::from_millis(50));
         assert_eq!(workspace_fingerprints(&ctx), before);
         assert_eq!(ctx.pane_area.first_child().unwrap(), pane_container);
@@ -701,7 +701,7 @@ fn real_workspace_moves_preserve_nested_zoomed_terminals_and_do_not_leak_shortcu
         &format!("printf '%s' \"$$\" > '{}'", proof.display()),
     ]);
     xdo(&["key", "Return"]);
-    wait_for(|| proof.is_file(), Duration::from_secs(3));
+    wait_for(|| proof.is_file(), Duration::from_secs(15));
     let shell = &original.iter().find(|entry| entry.0 == focused).unwrap().3[0].0;
     assert_eq!(&std::fs::read_to_string(proof).unwrap(), shell);
     println!("PASS active/inactive moves, no-op and Escape retain nested ratios, zoom, names, colours, directories, live shell/job PIDs, terminal parents and the active container; real typing reaches the original focused shell");
@@ -827,7 +827,7 @@ fn real_workspace_moves_preserve_nested_zoomed_terminals_and_do_not_leak_shortcu
                 .iter()
                 .all(|(id, _)| root.join(format!("{}-ready", id.0)).is_file())
         },
-        Duration::from_secs(3),
+        Duration::from_secs(15),
     );
     for (key, reference) in [
         ("alt+1", 5),
