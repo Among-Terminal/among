@@ -5683,6 +5683,20 @@ fn split_chrome(ctx: &Window, path: &[usize]) -> ((i32, i32), (i32, i32)) {
     (leading, trailing)
 }
 
+/// The leading leaf's live frame dimensions for a split.
+///
+/// The paned's own size is the whole leading branch, which can contain a
+/// nested split; the hint must describe the terminal that actually leads, so
+/// the leaf's frame is measured instead.
+fn leading_frame_size(ctx: &Window, path: &[usize]) -> Option<(i32, i32)> {
+    let state = ctx.state.borrow();
+    let workspace = state.workspaces.active();
+    let id = workspace.nodes.first_pane_at(path)?;
+    let frame = state.pane(id)?.widget()?;
+    let (width, height) = (frame.width(), frame.height());
+    (width > 0 && height > 0).then_some((width, height))
+}
+
 /// Pick the chrome extent that lies along a paned's divider axis.
 fn chrome_along(chrome: (i32, i32), orientation: gtk::Orientation) -> i32 {
     if orientation == gtk::Orientation::Horizontal {
@@ -5847,7 +5861,8 @@ fn show_divider_hint(ctx: &Window) {
         return;
     };
     let (leading, _) = split_chrome(ctx, &path);
-    update_resize_hint(ctx, &paned, paned.position(), cell, leading);
+    let frame = leading_frame_size(ctx, &path);
+    update_resize_hint(ctx, &paned, paned.position(), cell, leading, frame);
 }
 
 fn update_divider_drag(ctx: &Window, dx: f64, dy: f64) {
@@ -5884,7 +5899,8 @@ fn update_divider_drag(ctx: &Window, dx: f64, dy: f64) {
         chrome_along(trailing, paned.orientation()),
     );
     paned.set_position(target);
-    update_resize_hint(ctx, &paned, target, cell, leading);
+    let frame = leading_frame_size(ctx, &path);
+    update_resize_hint(ctx, &paned, target, cell, leading, frame);
 }
 
 /// The pointer distance along a divider's axis, mirrored for a right-to-left
@@ -5945,15 +5961,17 @@ fn resize_hint_text(percent: i32, sizes: Option<(i32, i32)>) -> String {
 
 /// Show or refresh the size hint beside the divider.
 ///
-/// `chrome` is the leading pane's frame-minus-terminal extents. Subtracting it
-/// reports the terminal's own size: the frame can have room for a row while the
-/// terminal inside it has none.
+/// `chrome` is the leading pane's frame-minus-terminal extents and `frame` its
+/// live frame size. They report the terminal's own size: the frame can have
+/// room for a row while the terminal inside it has none, and a nested leading
+/// branch is larger than the leaf the hint describes.
 fn update_resize_hint(
     ctx: &Window,
     paned: &gtk::Paned,
     position: i32,
     cell: Option<CellSize>,
     chrome: (i32, i32),
+    frame: Option<(i32, i32)>,
 ) {
     let children = children_extent(paned);
     if children <= 0 {
@@ -5963,16 +5981,20 @@ fn update_resize_hint(
     let percent = ((f64::from(position) / f64::from(children)) * 100.0)
         .round()
         .clamp(0.0, 100.0) as i32;
-    let sizes = cell.filter(|cell| cell.is_usable()).map(|cell| {
-        let horizontal = paned.orientation() == gtk::Orientation::Horizontal;
-        let along = position;
-        let cross = if horizontal {
-            paned.height()
-        } else {
-            paned.width()
-        };
-        crate::size::hint_terminal_size(horizontal, along, cross, cell, chrome)
-    });
+    let sizes = match (cell.filter(|cell| cell.is_usable()), frame) {
+        (Some(cell), Some((width, height))) => {
+            let horizontal = paned.orientation() == gtk::Orientation::Horizontal;
+            let (along, cross) = if horizontal {
+                (width, height)
+            } else {
+                (height, width)
+            };
+            Some(crate::size::hint_terminal_size(
+                horizontal, along, cross, cell, chrome,
+            ))
+        }
+        _ => None,
+    };
     let text = resize_hint_text(percent, sizes);
     ctx.resize_hint.set_text(&text);
     ctx.resize_hint.set_visible(true);
