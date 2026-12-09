@@ -20,20 +20,28 @@ spawn confirmation and later OSC 7 updates follow the
 
 ## Divider resizing
 
-A divider dragged with the pointer moves in whole terminal cells of the pane
-before it and leaves at least one column or row on each side while the split
-can hold two cells. The application drives that drag itself: GTK's own divider
-drag cannot be snapped without a second position writer, so the pointer
+A divider dragged with the pointer moves in whole terminal cells of the terminal
+inside the pane before it and leaves at least one whole column or row visible on
+each side while the split can hold two cells. The floor counts each side's own
+chrome — border, header and any visible footer — so the frame is positioned for
+the terminal to get whole cells rather than for the frame to be a multiple of a
+cell. In a right-to-left horizontal split the visible handle is hit-tested at
+its mirrored position. The application drives that drag itself: GTK's own
+divider drag cannot be snapped without a second position writer, so the pointer
 sequence is claimed on the pane area and the position is set from the snapped
 value. The paned's keyboard action, cursor and accessibility stay in place.
 
-A transient hint beside the divider shows the leading pane's share and its
-column and row count while the drag is in progress; it is not interactive and
-is hidden when the drag ends. Double-clicking a divider returns that split to
-an even division.
+A transient hint beside the divider shows the leading terminal's share and its
+own column and row count while the drag is in progress; the pane's chrome is
+excluded, so the count is what the terminal actually shows. The hint is not
+interactive and is hidden when the drag ends. Double-clicking a divider returns
+that split to an even division.
 
 The keyboard resize step keeps its 5% step but stops at the same one-cell
-minimum, so pointer and keyboard agree. See `size::snap_position` in
+minimum, so pointer and keyboard agree. When the nominal step would round back
+into the cell the divider is already on, the step advances to the next legal
+boundary in the requested direction instead of asking for the same position
+again. See `size::snap_position` and `size::stepped_position` in
 [size.rs](../src/size.rs) and `install_divider_pointer` in
 [app.rs](../src/app.rs).
 

@@ -99,6 +99,22 @@ fn summary(ctx: &Window, index: usize, expected: &str) -> bool {
         .any(|summary| summary.source == KEY && summary.text.as_deref() == Some(expected))
 }
 
+/// The newest workspace-summary request the fixture recorded for a reference.
+fn pending_status_request(package: &Path, reference: &str) -> u64 {
+    std::fs::read_to_string(package.join("transcript.jsonl"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .rfind(|frame| {
+            frame["type"] == "status"
+                && frame["scope"]["slot"] == "workspace_summary"
+                && frame["scope"]["target"]["reference"].as_str() == Some(reference)
+        })
+        .unwrap()["request_id"]
+        .as_u64()
+        .unwrap()
+}
+
 fn fresh_summaries(ctx: &Window) {
     ctx.state.borrow_mut().store.remove_source(KEY);
     ctx.summary_requested.borrow_mut().clear();
@@ -252,6 +268,9 @@ fn real_plugin_updates_and_structural_changes_do_not_retarget_a_workspace_drag()
     let pid = std::fs::read_to_string(package.join("executed")).unwrap();
     let generation = ctx.state.borrow().plugins.running_generation(KEY).unwrap();
 
+    // The reply must stay held until this test starts the drag, not until a
+    // fixed timeout that row layout on a loaded machine can outlast.
+    std::fs::write(package.join("hold-summary-no-timeout"), b"yes").unwrap();
     std::fs::write(package.join("hold-summary"), b"1").unwrap();
     ctx.summary_requested.borrow_mut().clear();
     wait_for(
@@ -261,6 +280,13 @@ fn real_plugin_updates_and_structural_changes_do_not_retarget_a_workspace_drag()
     begin(&ctx, &window, 0);
     hover(&ctx, &window, 2, true);
     let source_row = ctx.workspace_list.row_at_index(0).unwrap();
+    // The drag is running now; the reply must still be unanswered so the next
+    // assertion observes it arriving during the gesture.
+    let held_request = pending_status_request(&package, "1");
+    assert!(
+        ctx.state.borrow().plugins.status_pending(KEY, held_request),
+        "the held reply was released before the drag started"
+    );
     std::fs::write(package.join("allow-status"), b"yes").unwrap();
     wait_for(
         || summary(&ctx, 0, "retired-target-marker"),
@@ -289,18 +315,7 @@ fn real_plugin_updates_and_structural_changes_do_not_retarget_a_workspace_drag()
     hover(&ctx, &window, 0, false);
     release(&ctx);
     wait_for(|| references(&ctx) == [1, 2, 3], Duration::from_secs(15));
-    let held_request = std::fs::read_to_string(package.join("transcript.jsonl"))
-        .unwrap()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .rfind(|frame| {
-            frame["type"] == "status"
-                && frame["scope"]["slot"] == "workspace_summary"
-                && frame["scope"]["target"]["reference"] == "1"
-        })
-        .unwrap()["request_id"]
-        .as_u64()
-        .unwrap();
+    let held_request = pending_status_request(&package, "1");
     assert!(ctx.state.borrow().plugins.status_pending(KEY, held_request));
     let stale_seen = Rc::new(Cell::new(false));
     let observation = glib::timeout_add_local(Duration::from_millis(1), {
@@ -317,6 +332,7 @@ fn real_plugin_updates_and_structural_changes_do_not_retarget_a_workspace_drag()
     });
     std::fs::write(package.join("hold-following-status"), b"yes").unwrap();
     std::fs::remove_file(package.join("hold-summary")).unwrap();
+    std::fs::remove_file(package.join("hold-summary-no-timeout")).unwrap();
     std::fs::write(package.join("allow-status"), b"yes").unwrap();
     wait_for(
         || {
@@ -816,10 +832,13 @@ fn real_workspace_moves_preserve_nested_zoomed_terminals_and_do_not_leak_shortcu
         .iter()
         .map(|(id, pane)| (*id, pane.terminal().clone()))
         .collect();
-    // Every terminal records raw input, including hidden ones. A shortcut that
-    // switches focus before leaking its bytes is caught at either destination.
+    // Every terminal keeps capturing until the whole shortcut sequence is
+    // over. The readiness wait can spread the start of each capture by several
+    // seconds; a capture that ends before the last shortcut would let that
+    // shortcut reach the shell without being recorded, making the leak check
+    // pass for the wrong reason.
     for (id, terminal) in &terminals {
-        terminal.feed_child(format!("stty -echo -icanon min 1 time 0; printf ready > '{0}/{1}-ready'; timeout 4 dd bs=1 count=128 of='{0}/{1}-input' 2>/dev/null; stty sane; printf done > '{0}/{1}-done'\n", root.display(), id.0).as_bytes());
+        terminal.feed_child(format!("stty -echo -icanon min 1 time 0; printf ready > '{0}/{1}-ready'; timeout 20 dd bs=1 count=128 of='{0}/{1}-input' 2>/dev/null; stty sane; printf done > '{0}/{1}-done'\n", root.display(), id.0).as_bytes());
     }
     wait_for(
         || {
@@ -850,7 +869,7 @@ fn real_workspace_moves_preserve_nested_zoomed_terminals_and_do_not_leak_shortcu
                 .iter()
                 .all(|(id, _)| root.join(format!("{}-done", id.0)).is_file())
         },
-        Duration::from_secs(6),
+        Duration::from_secs(25),
     );
     for (id, _) in &terminals {
         assert!(

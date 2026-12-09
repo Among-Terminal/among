@@ -927,6 +927,22 @@ impl Pane {
             .unwrap_or((0, 0))
     }
 
+    /// The pixels this pane's frame spends on chrome around the terminal.
+    ///
+    /// The divider controls the whole frame, but a terminal shows cells only
+    /// inside what the header, borders and a visible footer leave. Reading the
+    /// difference from the live widgets keeps the divider's cell floor honest
+    /// without hard-coding theme padding.
+    pub fn chrome(&self) -> (i32, i32) {
+        let Some(frame) = self.widget() else {
+            return (0, 0);
+        };
+        (
+            (frame.width() - self.terminal.width()).max(0),
+            (frame.height() - self.terminal.height()).max(0),
+        )
+    }
+
     /// Record the title the terminal has reported and show it.
     ///
     /// Programs set the title through OSC escapes to advertise state — a build

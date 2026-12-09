@@ -22,6 +22,22 @@ pub enum Orientation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PaneId(pub u64);
 
+/// Clamp a live split ratio into the open interval a session may store.
+///
+/// Session capture rejects exactly 0 and 1, and a divider moved to either end
+/// can otherwise hand the model an endpoint after the children shrink. The
+/// bounds are the nearest representable interior values, not a fixed
+/// percentage: a cell floor can legitimately give a wide split a share far
+/// below five percent. Non-finite input falls back to an even split, because a
+/// layout cannot represent it at all.
+fn stored_ratio(ratio: f64) -> f64 {
+    if ratio.is_finite() {
+        ratio.clamp(f64::EPSILON, 1.0 - f64::EPSILON)
+    } else {
+        0.5
+    }
+}
+
 /// A node in the layout tree.
 ///
 /// Leaves hold a pane; inner nodes hold two children and the proportion of
@@ -34,10 +50,13 @@ pub enum Node {
     /// An inner node dividing `first` and `second`.
     Split {
         orientation: Orientation,
-        /// Fraction of the available space given to `first`, in `0.0..=1.0`.
+        /// Fraction of the available space given to `first`, strictly between
+        /// `0.0` and `1.0`.
         ///
         /// Stored as a ratio rather than a pixel position because ratios
-        /// survive window resizes and are what layout persistence needs.
+        /// survive window resizes and are what layout persistence needs. The
+        /// open interval is what session capture accepts; a live divider clamps
+        /// into it as it writes.
         ratio: f64,
         first: Box<Node>,
         second: Box<Node>,
@@ -332,7 +351,7 @@ impl Node {
     /// Update the ratio of the split that directly contains `pane`.
     #[cfg(test)]
     pub fn set_ratio_for_pane(&mut self, pane: PaneId, ratio: f64) -> bool {
-        let ratio = ratio.clamp(0.0, 1.0);
+        let ratio = stored_ratio(ratio);
         match self {
             Node::Pane { .. } => false,
             Node::Split {
@@ -361,7 +380,7 @@ impl Node {
     /// widget tree carries the path and the ratio is written back by path. That
     /// keeps the tree authoritative without tagging widgets.
     pub fn set_ratio_at(&mut self, path: &[usize], ratio: f64) -> bool {
-        let ratio = ratio.clamp(0.0, 1.0);
+        let ratio = stored_ratio(ratio);
         match path.first() {
             None => match self {
                 Node::Split { ratio: r, .. } => {
@@ -836,13 +855,15 @@ mod tests {
     }
 
     #[test]
-    fn set_ratio_is_clamped_away_from_degenerate_values() {
+    fn set_ratio_is_clamped_inside_the_open_interval() {
         let mut tree = Node::single_pane(id(1))
             .split_pane(id(1), Orientation::Vertical, id(2))
             .unwrap();
         tree.set_ratio_for_pane(id(1), -0.5);
         match &tree {
-            Node::Split { ratio, .. } => assert!((*ratio - 0.0).abs() < 1e-9),
+            Node::Split { ratio, .. } => {
+                assert!(*ratio > 0.0 && *ratio < 1e-9, "ratio was {ratio}");
+            }
             other => panic!("expected split, got {other:?}"),
         }
     }
@@ -945,16 +966,27 @@ mod tests {
     }
 
     #[test]
-    fn set_ratio_at_clamps() {
+    fn set_ratio_at_keeps_the_open_interval() {
         let mut tree = Node::single_pane(id(1))
             .split_pane(id(1), Orientation::Vertical, id(2))
             .unwrap();
         tree.set_ratio_at(&[], 0.99);
         assert!((tree.ratio_at(&[]).unwrap() - 0.99).abs() < 1e-9);
+        // A near-edge interior share is not pushed back to a fixed percentage.
+        tree.set_ratio_at(&[], 0.001);
+        assert!((tree.ratio_at(&[]).unwrap() - 0.001).abs() < 1e-12);
+        // An endpoint becomes the nearest interior value, so a settled layout
+        // can still be captured.
         tree.set_ratio_at(&[], 1.5);
-        assert!((tree.ratio_at(&[]).unwrap() - 1.0).abs() < 1e-9);
+        let high = tree.ratio_at(&[]).unwrap();
+        assert!(high > 0.0 && high < 1.0);
+        assert!(1.0 - high < 1e-12);
         tree.set_ratio_at(&[], -0.3);
-        assert!(tree.ratio_at(&[]).unwrap().abs() < 1e-9);
+        let low = tree.ratio_at(&[]).unwrap();
+        assert!(low > 0.0 && low < 1.0);
+        assert!(low < 1e-12);
+        tree.set_ratio_at(&[], f64::NAN);
+        assert!((tree.ratio_at(&[]).unwrap() - 0.5).abs() < 1e-9);
     }
 
     #[test]

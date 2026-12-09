@@ -228,17 +228,20 @@ Pane drag observations include `pane_drag` (the source pane id or `none`),
 `pane_indicators` (row indices currently showing the pane-destination style).
 They are live observations, not a way to inject a successful pane drop.
 
-Divider observations include `pane_cells` (each terminal's measured
-`columns x rows` cell metrics) and `resize_hint` (`hidden`, or `shown:<text>`
-while a divider is dragged). They let a pointer check compare the hint with the
-settled geometry and confirm it disappears on release.
+Divider observations include `pane_cells` (each entry
+`<pane-id>:<cell-width>x<cell-height>`, the terminal's cell size in pixels, so
+`1:9x18` means pane 1 has cells 9px wide and 18px tall) and `resize_hint`
+(`hidden`, or `shown:<text>` while a divider is dragged). They let a pointer
+check compare the hint with the settled geometry and confirm it disappears on
+release.
 
 The ignored tests
 `app::tests::pointer_divider_drag_snaps_to_cells_and_shows_the_hint` and
 `app::tests::double_click_on_a_divider_centres_the_split` drive real pointer
-events on an owned display. They use the live widget allocation, so they do not
-depend on an external window search; `among-tools check-live-resize` keeps its
-keyboard step and is not used for the pointer path.
+events. Both need an owned X11 session with `xdotool`: each looks up the native
+window by PID and title before sending input, while the live widget allocation
+only supplies the coordinates inside that window. `among-tools check-live-resize`
+keeps its keyboard step and is not used for the pointer path.
 
 The ignored test
 `app::tests::drop_indication_covers_a_half_above_the_terminal` drags a real
