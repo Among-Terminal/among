@@ -37,6 +37,19 @@ Restoring a hidden sibling for desktop notification activation must
 not acknowledge other terminals' indicators. An activation for a closed terminal
 or previous process instance only raises the window.
 
+## Pending pane drop
+
+While a pane is dragged, the half of the target pane that would receive it is
+shaded above the terminal, with a two-pixel boundary line on the divider the
+drop would create. The shade is a non-interactive overlay layer inside the pane
+frame: a frame-level tint is hidden by the opaque terminal, which is why the
+left and right halves were previously visible only in the header strip.
+
+The four zones follow the nearest edge. The indication clears when the pointer
+moves to a different edge, leaves the pane, ends the drag, is cancelled with
+Escape or is committed as a drop. See `apply_drop_side` and the shade in
+[pane.rs](../src/pane.rs), and the `.pane-drop-shade` rules in `data/among.css`.
+
 ## Menu and link ownership
 
 Keep the pane and URI captured by [context_menu.rs](../src/context_menu.rs)
