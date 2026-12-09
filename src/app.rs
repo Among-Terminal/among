@@ -9495,4 +9495,214 @@ mod tests {
         let ratio = tree.ratio_at(&[]).unwrap();
         assert!(ratio > 0.0 && ratio < 1.0);
     }
+    /// The pending-drop half must be visible above the terminal for all four
+    /// edges. The edge decision is shared with stacked panes; this exercises the
+    /// side-by-side target that used to hide the left and right halves.
+    #[test]
+    #[ignore = "requires an isolated graphical session"]
+    fn drop_indication_covers_a_half_above_the_terminal() {
+        use super::*;
+
+        fn pump() {
+            let deadline = std::time::Instant::now() + Duration::from_millis(400);
+            while std::time::Instant::now() < deadline {
+                while glib::MainContext::default().pending() {
+                    glib::MainContext::default().iteration(false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        fn descendants(widget: &gtk::Widget) -> Vec<gtk::Widget> {
+            let mut widgets = vec![widget.clone()];
+            let mut child = widget.first_child();
+            while let Some(node) = child {
+                widgets.extend(descendants(&node));
+                child = node.next_sibling();
+            }
+            widgets
+        }
+        fn frames(window: &gtk::Window) -> Vec<gtk::Widget> {
+            descendants(window.upcast_ref())
+                .into_iter()
+                .filter(|widget| widget.has_css_class("pane-frame"))
+                .collect()
+        }
+        fn shade(frame: &gtk::Widget) -> gtk::Widget {
+            descendants(frame)
+                .into_iter()
+                .find(|widget| widget.has_css_class("pane-drop-shade"))
+                .expect("the pane has a drop shade")
+        }
+        fn xdo(args: &[&str]) {
+            let output = std::process::Command::new("xdotool")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        }
+
+        let config = std::env::var_os("XDG_CONFIG_HOME").unwrap();
+        crate::test_isolation::assert_below_check_root(std::path::Path::new(&config));
+        let app = adw::Application::builder()
+            .application_id("com.github.among-terminal.drop-indication-test")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gio::Cancellable>).unwrap();
+        let ctx = build_with_writer(&app, None, crate::session::Writer::new).unwrap();
+        pump();
+        let window = app.active_window().unwrap();
+        window.set_default_size(1400, 1000);
+        pump();
+        window
+            .activate_action(
+                &format!("win.{}", shortcuts::action_name(Action::SplitPane)),
+                None,
+            )
+            .unwrap();
+        pump();
+
+        let frames = frames(&window);
+        assert_eq!(frames.len(), 2, "the workspace has two panes");
+        let target = PaneId(2);
+        let shade = shade(&frames[1]);
+        assert!(!shade.is_visible(), "the shade starts hidden");
+        let source = descendants(&frames[0])
+            .into_iter()
+            .find(|widget| widget.has_css_class("pane-header"))
+            .expect("the source pane has a header");
+        let from = source.compute_bounds(&window).unwrap();
+        let to = frames[1].compute_bounds(&window).unwrap();
+        let (sx, sy) = window.surface_transform();
+        let start_x = (f64::from(from.x() + from.width() / 2.0) + sx).round() as i32;
+        let start_y = (f64::from(from.y() + from.height() / 2.0) + sy).round() as i32;
+        let id = {
+            let output = std::process::Command::new("xdotool")
+                .args([
+                    "search",
+                    "--onlyvisible",
+                    "--pid",
+                    &std::process::id().to_string(),
+                    "--name",
+                    &window.title().unwrap(),
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap()
+                .to_string()
+        };
+        xdo(&["windowactivate", "--sync", &id]);
+        xdo(&[
+            "mousemove",
+            "--window",
+            &id,
+            &start_x.to_string(),
+            &start_y.to_string(),
+        ]);
+        xdo(&["mousedown", "1"]);
+        // Cross the drag threshold and enter the target over several motions:
+        // one jump is not enough for the native drag to become a drop target.
+        let first_x = (f64::from(to.x() + to.width() * 0.15) + sx).round() as i32;
+        let first_y = (f64::from(to.y() + to.height() * 0.5) + sy).round() as i32;
+        for step in 1..=8 {
+            let x = start_x + (first_x - start_x) * step / 8;
+            let y = start_y + (first_y - start_y) * step / 8;
+            xdo(&["mousemove", "--window", &id, &x.to_string(), &y.to_string()]);
+            std::thread::sleep(Duration::from_millis(50));
+            pump();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        pump();
+
+        for (name, fx, fy) in [
+            ("left", 0.15, 0.5),
+            ("right", 0.85, 0.5),
+            ("top", 0.5, 0.15),
+            ("bottom", 0.5, 0.85),
+        ] {
+            let x = (f64::from(to.x() + to.width() * fx) + sx).round() as i32;
+            let y = (f64::from(to.y() + to.height() * fy) + sy).round() as i32;
+            xdo(&["mousemove", "--window", &id, &x.to_string(), &y.to_string()]);
+            pump();
+            // A native drag may need a motion inside the target before the
+            // drop target reports its enter; nudge and retry rather than
+            // depending on one exact event.
+            let mut indication = None;
+            for _ in 0..10 {
+                indication = ctx
+                    .state
+                    .borrow()
+                    .pane(target)
+                    .and_then(|pane| pane.drop_indication());
+                if indication == Some(name) {
+                    break;
+                }
+                xdo(&[
+                    "mousemove",
+                    "--window",
+                    &id,
+                    &(x + 1).to_string(),
+                    &y.to_string(),
+                ]);
+                pump();
+                std::thread::sleep(Duration::from_millis(50));
+                xdo(&["mousemove", "--window", &id, &x.to_string(), &y.to_string()]);
+                pump();
+            }
+            assert_eq!(indication, Some(name), "the {name} half is indicated");
+            assert!(
+                ctx.state
+                    .borrow()
+                    .pane(PaneId(1))
+                    .and_then(|pane| pane.drop_indication())
+                    .is_none(),
+                "the source pane shows no indication"
+            );
+            assert!(shade.is_visible(), "the {name} shade is visible");
+            let bounds = shade.compute_bounds(&frames[1]).unwrap();
+            assert!(
+                (bounds.width() - to.width()).abs() <= 3.0
+                    && (bounds.height() - to.height()).abs() <= 3.0,
+                "the {name} shade covers the whole pane: {bounds:?} vs {to:?}"
+            );
+            let root = std::env::var_os("AMONG_CHECK_ROOT")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
+            let screenshot = root.join(format!("drop-indication-{name}.png"));
+            // Let the new shade class reach the frame before capturing it;
+            // otherwise the image still shows the previous half.
+            std::thread::sleep(Duration::from_millis(200));
+            pump();
+            let status = std::process::Command::new("import")
+                .args(["-window", &id])
+                .arg(&screenshot)
+                .status()
+                .unwrap();
+            assert!(
+                status.success(),
+                "the {name} indication screenshot was captured"
+            );
+            println!(
+                "PASS {name} indication screenshot: {}",
+                screenshot.display()
+            );
+        }
+
+        xdo(&["mouseup", "1"]);
+        pump();
+        assert!(
+            ctx.state
+                .borrow()
+                .pane(target)
+                .and_then(|pane| pane.drop_indication())
+                .is_none(),
+            "the indication clears after the drag"
+        );
+        assert!(!shade.is_visible(), "the shade is hidden after the drag");
+        println!("PASS the drop indication covers all four halves above the terminal and clears on release");
+    }
 }

@@ -1163,6 +1163,17 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_tall_pane_still_offers_left_and_right() {
+        // The side-by-side pane of a narrow split: a press near the middle of
+        // its left or right edge must be a side drop, not a top or bottom one.
+        assert_eq!(drop_side(5, 300, 100, 800), DropSide::Left);
+        assert_eq!(drop_side(95, 300, 100, 800), DropSide::Right);
+        // The wide stacked pane keeps its top and bottom zones.
+        assert_eq!(drop_side(300, 5, 800, 100), DropSide::Top);
+        assert_eq!(drop_side(300, 95, 800, 100), DropSide::Bottom);
+    }
+
+    #[test]
     fn the_centre_resolves_to_an_edge_rather_than_nothing() {
         // A tie resolves to the vertical split; the important part is that it
         // resolves at all, because a centre drop must not destroy the target.

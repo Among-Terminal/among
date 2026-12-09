@@ -5,7 +5,7 @@
 //! next to one pane's terminal without leaking into a neighbour or the
 //! workspace as a whole.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::gdk;
@@ -134,6 +134,8 @@ struct DragHandlers {
 struct Container {
     /// Outer box, carrying the focused/exited state classes.
     frame: gtk::Box,
+    /// Overlay child that shows the pending drop half above the terminal.
+    shade: gtk::Box,
     /// The header strip, which is also the drag handle.
     header: gtk::Box,
     /// The left-edge stripe: it carries the workspace colour and is also the
@@ -355,9 +357,25 @@ impl Pane {
         footer.set_visible(false);
         footer.set_vexpand(false);
 
-        frame.append(&header);
-        frame.append(&self.terminal);
-        frame.append(&footer);
+        // The pending-drop half is drawn above the terminal, not behind it: an
+        // opaque terminal would hide a background tint, which is what made a
+        // side-by-side indication invisible in the header strip only.
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&header);
+        content.append(&self.terminal);
+        content.append(&footer);
+        let overlay = gtk::Overlay::new();
+        overlay.set_hexpand(true);
+        overlay.set_vexpand(true);
+        overlay.set_child(Some(&content));
+        let shade = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        shade.add_css_class("pane-drop-shade");
+        shade.set_can_target(false);
+        shade.set_hexpand(true);
+        shade.set_vexpand(true);
+        shade.set_visible(false);
+        overlay.add_overlay(&shade);
+        frame.append(&overlay);
 
         // A fresh gesture per container: a controller belongs to one widget, so
         // moving one between containers is not allowed.
@@ -377,10 +395,11 @@ impl Pane {
             });
             frame.add_controller(controller);
         }
-        self.attach_drag(&frame, &header);
+        self.attach_drag(&frame, &header, &shade);
 
         *self.container.borrow_mut() = Some(Container {
             frame: frame.clone(),
+            shade,
             header,
             marker,
             header_slot,
@@ -667,7 +686,7 @@ impl Pane {
     ///
     /// The header is the handle rather than the whole pane: a drag started on
     /// the terminal body must stay the terminal's own text selection.
-    fn attach_drag(&self, frame: &gtk::Box, header: &gtk::Box) {
+    fn attach_drag(&self, frame: &gtk::Box, header: &gtk::Box, shade: &gtk::Box) {
         let handlers = self.drag.borrow_mut().take();
         let Some(handlers) = handlers else {
             return;
@@ -676,6 +695,10 @@ impl Pane {
         let source = gtk::DragSource::new();
         source.set_actions(gdk::DragAction::MOVE);
         let id = self.id;
+        // A pane is never its own drop target. The flag is set when this pane's
+        // header starts the drag, so its own drop target cannot paint a stale
+        // half while the pointer is already over another pane.
+        let self_dragging = Rc::new(Cell::new(false));
         let prepare = handlers.on_drag_prepare.clone();
         source.connect_prepare(move |source, x, y| {
             if source
@@ -695,18 +718,33 @@ impl Pane {
         });
         if let Some(callback) = handlers.on_drag_begin.as_ref() {
             let callback = callback.clone();
-            source.connect_drag_begin(move |_, _| callback(id));
+            let self_dragging = self_dragging.clone();
+            let shade_for_source = shade.clone();
+            source.connect_drag_begin(move |_, _| {
+                self_dragging.set(true);
+                // The source pane may already have painted a half from the
+                // press before the drag was recognised; clear it now and the
+                // flag keeps its own drop target from painting again.
+                apply_drop_side(&shade_for_source, None, id);
+                callback(id);
+            });
         }
         if let Some(callback) = handlers.on_drag_end.as_ref() {
             let callback = callback.clone();
-            source.connect_drag_end(move |_, _, _| callback());
+            let self_dragging = self_dragging.clone();
+            source.connect_drag_end(move |_, _, _| {
+                self_dragging.set(false);
+                callback();
+            });
         }
         if let Some(callback) = handlers.on_drag_end.as_ref() {
             let callback = callback.clone();
+            let self_dragging = self_dragging.clone();
             // The transaction is also ended on cancel, so it cannot outlive the
             // source whichever of the two signals GTK delivers last; ending it
             // twice is harmless.
             source.connect_drag_cancel(move |_, _, _| {
+                self_dragging.set(false);
                 callback();
                 false
             });
@@ -714,12 +752,25 @@ impl Pane {
         header.add_controller(source);
 
         let target = gtk::DropTarget::new(PaneDrag::static_type(), gdk::DragAction::MOVE);
-        // The pending drop is shown on the pane itself, and the label is
+        // The pending drop is shown on the pane itself, and the shade is
         // removed as soon as the pointer leaves.
         let side = Rc::new(RefCell::new(None));
         let frame_for_enter = frame.clone();
+        let shade_for_enter = shade.clone();
         let side_for_enter = side.clone();
-        target.connect_enter(move |_, x, y| {
+        let self_dragging_for_enter = self_dragging.clone();
+        target.connect_enter(move |target, x, y| {
+            if self_dragging_for_enter.get()
+                || target
+                    .value()
+                    .and_then(|value| value.get::<PaneDrag>().ok())
+                    .is_some_and(|payload| payload.pane == id.0)
+            {
+                // A pane is never its own destination: showing a half on the
+                // source pane is the stale top highlight users reported.
+                apply_drop_side(&shade_for_enter, None, id);
+                return gdk::DragAction::MOVE;
+            }
             let next = crate::tree::drop_side(
                 x as i32,
                 y as i32,
@@ -727,12 +778,24 @@ impl Pane {
                 frame_for_enter.height(),
             );
             *side_for_enter.borrow_mut() = Some(next);
-            apply_drop_side(&frame_for_enter, Some(next), id);
+            apply_drop_side(&shade_for_enter, Some(next), id);
             gdk::DragAction::MOVE
         });
         let frame_for_motion = frame.clone();
+        let shade_for_motion = shade.clone();
         let side_for_motion = side.clone();
-        target.connect_motion(move |_, x, y| {
+        let self_dragging_for_motion = self_dragging.clone();
+        target.connect_motion(move |target, x, y| {
+            if self_dragging_for_motion.get()
+                || target
+                    .value()
+                    .and_then(|value| value.get::<PaneDrag>().ok())
+                    .is_some_and(|payload| payload.pane == id.0)
+            {
+                *side_for_motion.borrow_mut() = None;
+                apply_drop_side(&shade_for_motion, None, id);
+                return gdk::DragAction::MOVE;
+            }
             let next = crate::tree::drop_side(
                 x as i32,
                 y as i32,
@@ -741,22 +804,23 @@ impl Pane {
             );
             if *side_for_motion.borrow() != Some(next) {
                 *side_for_motion.borrow_mut() = Some(next);
-                apply_drop_side(&frame_for_motion, Some(next), id);
+                apply_drop_side(&shade_for_motion, Some(next), id);
             }
             gdk::DragAction::MOVE
         });
-        let frame_for_leave = frame.clone();
+        let shade_for_leave = shade.clone();
         let side_for_leave = side.clone();
         target.connect_leave(move |_| {
             *side_for_leave.borrow_mut() = None;
-            apply_drop_side(&frame_for_leave, None, id);
+            apply_drop_side(&shade_for_leave, None, id);
         });
 
         if let Some(callback) = handlers.on_drop.as_ref().map(Rc::clone) {
             let frame_for_drop = frame.clone();
+            let shade_for_drop = shade.clone();
             let side_for_drop = side.clone();
             target.connect_drop(move |_, value, x, y| {
-                apply_drop_side(&frame_for_drop, None, id);
+                apply_drop_side(&shade_for_drop, None, id);
                 let Ok(payload) = value.get::<PaneDrag>() else {
                     return false;
                 };
@@ -827,7 +891,7 @@ impl Pane {
             ("drop-top", "top"),
             ("drop-bottom", "bottom"),
         ] {
-            if container.frame.has_css_class(class) {
+            if container.shade.has_css_class(class) && container.shade.is_visible() {
                 return Some(name);
             }
         }
@@ -837,7 +901,7 @@ impl Pane {
     /// Remove any drop indication from this pane.
     pub fn clear_drop_indication(&self) {
         if let Some(container) = self.container.borrow().as_ref() {
-            apply_drop_side(&container.frame, None, self.id);
+            apply_drop_side(&container.shade, None, self.id);
         }
     }
 
@@ -1133,19 +1197,23 @@ fn title_text(title: Option<&str>, id: PaneId) -> String {
 ///
 /// The side is expressed as a CSS class so the stylesheet decides what the
 /// indication looks like, and no widget is created or destroyed during a drag.
-fn apply_drop_side(frame: &gtk::Box, side: Option<crate::tree::DropSide>, pane: PaneId) {
+fn apply_drop_side(shade: &gtk::Box, side: Option<crate::tree::DropSide>, pane: PaneId) {
     use crate::tree::DropSide;
     for class in ["drop-left", "drop-right", "drop-top", "drop-bottom"] {
-        frame.remove_css_class(class);
+        shade.remove_css_class(class);
     }
     let class = match side {
         Some(DropSide::Left) => "drop-left",
         Some(DropSide::Right) => "drop-right",
         Some(DropSide::Top) => "drop-top",
         Some(DropSide::Bottom) => "drop-bottom",
-        None => return,
+        None => {
+            shade.set_visible(false);
+            return;
+        }
     };
-    frame.add_css_class(class);
+    shade.add_css_class(class);
+    shade.set_visible(true);
     // Reported as it happens: a drag lasts a fraction of a second, which the
     // periodic state report is far too coarse to capture.
     if std::env::var_os("AMONG_SELFCHECK").is_some() {

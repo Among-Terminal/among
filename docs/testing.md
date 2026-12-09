@@ -240,6 +240,12 @@ events on an owned display. They use the live widget allocation, so they do not
 depend on an external window search; `among-tools check-live-resize` keeps its
 keyboard step and is not used for the pointer path.
 
+The ignored test
+`app::tests::drop_indication_covers_a_half_above_the_terminal` drags a real
+pane header over a side-by-side target and checks the reported `drop_indication`
+and the shade bounds for all four edges, then confirms the shade is hidden after
+release.
+
 With self-checks enabled, `among[session-write]` reports
 `checkpoint_submitted=true` when a changed periodic snapshot is queued and
 `final_saved=true` when the final write completes successfully before teardown.
