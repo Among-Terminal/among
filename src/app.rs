@@ -565,6 +565,10 @@ struct DividerPress {
 /// How far outside the divider a pointer still counts as being on it.
 const DIVIDER_SLOP: f64 = 4.0;
 
+/// How far a second press may land from the first and still count as a double
+/// click. The same tolerance decides when motion has made a press a drag.
+const DIVIDER_CLICK_SLOP: f64 = 6.0;
+
 /// Install the application stylesheet.
 ///
 /// Loaded on libadwaita's style manager so the rules sit above the platform
@@ -5822,7 +5826,7 @@ fn begin_divider_press(
     let double = ctx.divider_press.borrow().as_ref().is_some_and(|last| {
         last.path == path
             && now.saturating_sub(last.at) <= 400_000
-            && (x - last.x).hypot(y - last.y) <= 6.0
+            && (x - last.x).hypot(y - last.y) <= DIVIDER_CLICK_SLOP
     });
     if double {
         ctx.divider_press.borrow_mut().take();
@@ -5876,10 +5880,13 @@ fn update_divider_drag(ctx: &Window, dx: f64, dy: f64) {
     }) else {
         return;
     };
-    // Motion past the drag threshold means this press was a drag, not a click.
-    // `drag-begin` is not enough: GTK emits it for a claimed press before any
-    // motion, and clearing there would also break a real double click.
-    ctx.divider_press.borrow_mut().take();
+    // A small movement during a click is tolerated by the double-click
+    // distance check, so only motion beyond that tolerance makes this a drag.
+    // `drag-begin` is not enough to decide: GTK emits it for a claimed press
+    // before any motion.
+    if dx.hypot(dy) > DIVIDER_CLICK_SLOP {
+        ctx.divider_press.borrow_mut().take();
+    }
     let horizontal = paned.orientation() == gtk::Orientation::Horizontal;
     let rtl = horizontal && paned.direction() == gtk::TextDirection::Rtl;
     let offset = divider_offset(horizontal, rtl, dx, dy);
@@ -5901,6 +5908,26 @@ fn update_divider_drag(ctx: &Window, dx: f64, dy: f64) {
     paned.set_position(target);
     let frame = leading_frame_size(ctx, &path);
     update_resize_hint(ctx, &paned, target, cell, leading, frame);
+    // GTK queues the child allocation, so the frame read above is the previous
+    // size. Refresh once that allocation has been applied, otherwise a stopped
+    // pointer leaves the hint's cell count one step behind.
+    let handle = ctx.handle();
+    glib::idle_add_local_once(move || {
+        let Some((current, path, cell)) = handle
+            .divider_drag
+            .borrow()
+            .as_ref()
+            .map(|drag| (drag.paned.clone(), drag.path.clone(), drag.cell))
+        else {
+            return;
+        };
+        if current != paned {
+            return;
+        }
+        let (leading, _) = split_chrome(&handle, &path);
+        let frame = leading_frame_size(&handle, &path);
+        update_resize_hint(&handle, &current, current.position(), cell, leading, frame);
+    });
 }
 
 /// The pointer distance along a divider's axis, mirrored for a right-to-left
@@ -7384,6 +7411,23 @@ mod tests {
         assert!(
             ctx.resize_hint.is_visible(),
             "the hint is visible while the divider is dragged"
+        );
+        // The frame allocation is queued after `set_position`; the hint is
+        // refreshed once it settles, so it reports the leading terminal's size.
+        let leading = ctx
+            .state
+            .borrow()
+            .pane(PaneId(1))
+            .map(|pane| pane.terminal().clone())
+            .expect("the leading pane exists");
+        let expected = format!(
+            "{}×{}",
+            leading.width() / cell.width,
+            leading.height() / cell.height
+        );
+        wait(
+            || ctx.resize_hint.is_visible() && ctx.resize_hint.text().contains(&expected),
+            "the hint matches the settled terminal size",
         );
         let hint = ctx.resize_hint.text().to_string();
         assert!(hint.contains('%'), "the hint shows a share: {hint}");
