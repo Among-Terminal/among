@@ -6856,6 +6856,14 @@ mod tests {
                 pump();
             }
             assert_eq!(indication, Some(name), "the {name} half is indicated");
+            assert!(
+                ctx.state
+                    .borrow()
+                    .pane(PaneId(1))
+                    .and_then(|pane| pane.drop_indication())
+                    .is_none(),
+                "the source pane shows no indication"
+            );
             assert!(shade.is_visible(), "the {name} shade is visible");
             let bounds = shade.compute_bounds(&frames[1]).unwrap();
             assert!(
@@ -6863,22 +6871,27 @@ mod tests {
                     && (bounds.height() - to.height()).abs() <= 3.0,
                 "the {name} shade covers the whole pane: {bounds:?} vs {to:?}"
             );
-            if name == "left" {
-                let root = std::env::var_os("AMONG_CHECK_ROOT")
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_else(std::env::temp_dir);
-                let screenshot = root.join("drop-indication-left.png");
-                let status = std::process::Command::new("import")
-                    .args(["-window", &id])
-                    .arg(&screenshot)
-                    .status()
-                    .unwrap();
-                assert!(
-                    status.success(),
-                    "the left indication screenshot was captured"
-                );
-                println!("PASS left indication screenshot: {}", screenshot.display());
-            }
+            let root = std::env::var_os("AMONG_CHECK_ROOT")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
+            let screenshot = root.join(format!("drop-indication-{name}.png"));
+            // Let the new shade class reach the frame before capturing it;
+            // otherwise the image still shows the previous half.
+            std::thread::sleep(Duration::from_millis(200));
+            pump();
+            let status = std::process::Command::new("import")
+                .args(["-window", &id])
+                .arg(&screenshot)
+                .status()
+                .unwrap();
+            assert!(
+                status.success(),
+                "the {name} indication screenshot was captured"
+            );
+            println!(
+                "PASS {name} indication screenshot: {}",
+                screenshot.display()
+            );
         }
 
         xdo(&["mouseup", "1"]);

@@ -5,7 +5,7 @@
 //! next to one pane's terminal without leaking into a neighbour or the
 //! workspace as a whole.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::gdk;
@@ -685,6 +685,10 @@ impl Pane {
         let source = gtk::DragSource::new();
         source.set_actions(gdk::DragAction::MOVE);
         let id = self.id;
+        // A pane is never its own drop target. The flag is set when this pane's
+        // header starts the drag, so its own drop target cannot paint a stale
+        // half while the pointer is already over another pane.
+        let self_dragging = Rc::new(Cell::new(false));
         let prepare = handlers.on_drag_prepare.clone();
         source.connect_prepare(move |source, x, y| {
             if source
@@ -704,18 +708,33 @@ impl Pane {
         });
         if let Some(callback) = handlers.on_drag_begin.as_ref() {
             let callback = callback.clone();
-            source.connect_drag_begin(move |_, _| callback(id));
+            let self_dragging = self_dragging.clone();
+            let shade_for_source = shade.clone();
+            source.connect_drag_begin(move |_, _| {
+                self_dragging.set(true);
+                // The source pane may already have painted a half from the
+                // press before the drag was recognised; clear it now and the
+                // flag keeps its own drop target from painting again.
+                apply_drop_side(&shade_for_source, None, id);
+                callback(id);
+            });
         }
         if let Some(callback) = handlers.on_drag_end.as_ref() {
             let callback = callback.clone();
-            source.connect_drag_end(move |_, _, _| callback());
+            let self_dragging = self_dragging.clone();
+            source.connect_drag_end(move |_, _, _| {
+                self_dragging.set(false);
+                callback();
+            });
         }
         if let Some(callback) = handlers.on_drag_end.as_ref() {
             let callback = callback.clone();
+            let self_dragging = self_dragging.clone();
             // The transaction is also ended on cancel, so it cannot outlive the
             // source whichever of the two signals GTK delivers last; ending it
             // twice is harmless.
             source.connect_drag_cancel(move |_, _, _| {
+                self_dragging.set(false);
                 callback();
                 false
             });
@@ -729,7 +748,19 @@ impl Pane {
         let frame_for_enter = frame.clone();
         let shade_for_enter = shade.clone();
         let side_for_enter = side.clone();
-        target.connect_enter(move |_, x, y| {
+        let self_dragging_for_enter = self_dragging.clone();
+        target.connect_enter(move |target, x, y| {
+            if self_dragging_for_enter.get()
+                || target
+                    .value()
+                    .and_then(|value| value.get::<PaneDrag>().ok())
+                    .is_some_and(|payload| payload.pane == id.0)
+            {
+                // A pane is never its own destination: showing a half on the
+                // source pane is the stale top highlight users reported.
+                apply_drop_side(&shade_for_enter, None, id);
+                return gdk::DragAction::MOVE;
+            }
             let next = crate::tree::drop_side(
                 x as i32,
                 y as i32,
@@ -743,7 +774,18 @@ impl Pane {
         let frame_for_motion = frame.clone();
         let shade_for_motion = shade.clone();
         let side_for_motion = side.clone();
-        target.connect_motion(move |_, x, y| {
+        let self_dragging_for_motion = self_dragging.clone();
+        target.connect_motion(move |target, x, y| {
+            if self_dragging_for_motion.get()
+                || target
+                    .value()
+                    .and_then(|value| value.get::<PaneDrag>().ok())
+                    .is_some_and(|payload| payload.pane == id.0)
+            {
+                *side_for_motion.borrow_mut() = None;
+                apply_drop_side(&shade_for_motion, None, id);
+                return gdk::DragAction::MOVE;
+            }
             let next = crate::tree::drop_side(
                 x as i32,
                 y as i32,
