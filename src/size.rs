@@ -231,6 +231,34 @@ pub fn stepped_position(
     snap(adjacent)
 }
 
+/// The terminal size a resize hint should show inside a pane frame.
+///
+/// `along` is the frame extent on the divider's axis and `cross` the other
+/// axis. `chrome` is the leading pane's frame-minus-terminal extent on both
+/// axes. Reporting the terminal rather than the frame is what keeps the hint
+/// from promising a row or column the pane does not actually show.
+pub fn hint_terminal_size(
+    horizontal: bool,
+    along: i32,
+    cross: i32,
+    cell: CellSize,
+    chrome: (i32, i32),
+) -> (i32, i32) {
+    let (along_chrome, cross_chrome) = if horizontal {
+        (chrome.0, chrome.1)
+    } else {
+        (chrome.1, chrome.0)
+    };
+    let along = (along - along_chrome).max(0);
+    let cross = (cross - cross_chrome).max(0);
+    let (columns, rows) = if horizontal {
+        cells_for(along, cross, cell)
+    } else {
+        cells_for(cross, along, cell)
+    };
+    (columns as i32, rows as i32)
+}
+
 /// The pixel box a pane occupies within a layout of the given size.
 ///
 /// Computed from the tree's ratios rather than read from a widget: a widget's
@@ -427,6 +455,16 @@ mod tests {
         assert_eq!(stepped_position(36, 20, 18, 150, 0, 150, 0, 0, true), 54);
         // Without metrics there is no grid to advance along.
         assert_eq!(stepped_position(72, 8, 0, 150, 0, 150, 0, 0, true), 80);
+    }
+
+    #[test]
+    fn a_resize_hint_measures_the_terminal_inside_the_frame() {
+        // A side-by-side frame: its border and header are not terminal space.
+        assert_eq!(hint_terminal_size(true, 940, 800, CELL, (2, 28)), (104, 42));
+        // A stacked frame subtracts the chrome along the other axis.
+        assert_eq!(hint_terminal_size(false, 500, 800, CELL, (2, 28)), (88, 26));
+        // Without chrome the frame would overstate the row count.
+        assert_eq!(hint_terminal_size(true, 940, 800, CELL, (0, 0)), (104, 44));
     }
 
     #[test]

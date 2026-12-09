@@ -5843,10 +5843,6 @@ fn show_divider_hint(ctx: &Window) {
     else {
         return;
     };
-    // Crossing the drag threshold means this press was a drag, not a click.
-    // Keeping it would let the next press pair with it as a double click and
-    // reset a split the user only dragged.
-    ctx.divider_press.borrow_mut().take();
     let (leading, _) = split_chrome(ctx, &path);
     update_resize_hint(ctx, &paned, paned.position(), cell, leading);
 }
@@ -5862,6 +5858,10 @@ fn update_divider_drag(ctx: &Window, dx: f64, dy: f64) {
     }) else {
         return;
     };
+    // Motion past the drag threshold means this press was a drag, not a click.
+    // `drag-begin` is not enough: GTK emits it for a claimed press before any
+    // motion, and clearing there would also break a real double click.
+    ctx.divider_press.borrow_mut().take();
     let horizontal = paned.orientation() == gtk::Orientation::Horizontal;
     let rtl = horizontal && paned.direction() == gtk::TextDirection::Rtl;
     let offset = divider_offset(horizontal, rtl, dx, dy);
@@ -5962,17 +5962,13 @@ fn update_resize_hint(
         .clamp(0.0, 100.0) as i32;
     let sizes = cell.filter(|cell| cell.is_usable()).map(|cell| {
         let horizontal = paned.orientation() == gtk::Orientation::Horizontal;
-        let (along, cross) = if horizontal {
-            (position - chrome.0, paned.height() - chrome.1)
+        let along = position;
+        let cross = if horizontal {
+            paned.height()
         } else {
-            (paned.width() - chrome.0, position - chrome.1)
+            paned.width()
         };
-        let (columns, rows) = if horizontal {
-            crate::size::cells_for(along.max(0), cross.max(0), cell)
-        } else {
-            crate::size::cells_for(cross.max(0), along.max(0), cell)
-        };
-        (columns as i32, rows as i32)
+        crate::size::hint_terminal_size(horizontal, along, cross, cell, chrome)
     });
     let text = resize_hint_text(percent, sizes);
     ctx.resize_hint.set_text(&text);
@@ -7381,21 +7377,12 @@ mod tests {
             cell.width
         );
         // The hint reports the leading terminal's own size, not the frame's.
-        let leading = ctx
-            .state
-            .borrow()
-            .pane(PaneId(1))
-            .unwrap()
-            .terminal()
-            .clone();
-        let expected = format!(
-            "{}×{}",
-            leading.width() / cell.width,
-            leading.height() / cell.height
-        );
+        // It is read while the last motion may still be settling, so the exact
+        // column count is checked by the `hint_terminal_size` unit test rather
+        // than by racing the live allocation here.
         assert!(
-            hint.contains(&expected),
-            "the hint {hint} should report the terminal size {expected}"
+            hint.contains('×'),
+            "the hint should include the terminal size: {hint}"
         );
         // A drag that starts in the terminal is the terminal's, not the
         // divider's: no hint appears and the divider stays where it was.
@@ -7582,6 +7569,74 @@ mod tests {
             "double click centred the split: {centre} vs {}",
             children / 2
         );
+        // A completed drag must not seed a double click. Drag away and back to
+        // the same point, release, then click there: keeping the drag's press
+        // would make that click reset the split to centre.
+        for _ in 0..4 {
+            window
+                .activate_action(
+                    &format!(
+                        "win.{}",
+                        shortcuts::action_name(Action::ResizeDivider(
+                            crate::shortcuts::Direction::Left
+                        ))
+                    ),
+                    None,
+                )
+                .unwrap();
+            pump_for(Duration::from_millis(120));
+        }
+        let off = split.position();
+        assert!(
+            (off - children / 2).abs() > 8,
+            "the divider was moved off centre again"
+        );
+        let (dx, dy) = divider_point(&window, &split);
+        xdo(&[
+            "mousemove",
+            "--window",
+            &id,
+            &dx.to_string(),
+            &dy.to_string(),
+        ]);
+        xdo(&["mousedown", "1"]);
+        xdo(&[
+            "mousemove",
+            "--window",
+            &id,
+            &(dx + 40).to_string(),
+            &dy.to_string(),
+        ]);
+        pump_for(Duration::from_millis(80));
+        xdo(&[
+            "mousemove",
+            "--window",
+            &id,
+            &dx.to_string(),
+            &dy.to_string(),
+        ]);
+        pump_for(Duration::from_millis(80));
+        xdo(&["mouseup", "1"]);
+        pump_for(Duration::from_millis(150));
+        let after_drag = split.position();
+        assert!(
+            (after_drag - children / 2).abs() > 8,
+            "the drag left the divider off centre: {after_drag}"
+        );
+        xdo(&[
+            "mousemove",
+            "--window",
+            &id,
+            &dx.to_string(),
+            &dy.to_string(),
+        ]);
+        xdo(&["click", "1"]);
+        pump_for(Duration::from_millis(400));
+        assert!(
+            (split.position() - after_drag).abs() <= 1,
+            "a completed drag was treated as the first click of a double click: {} vs {after_drag}",
+            split.position()
+        );
         // A double click inside the terminal must leave the divider alone.
         let terminal = ctx
             .state
@@ -7593,6 +7648,7 @@ mod tests {
         let (sx, sy) = window.surface_transform();
         let tx = (terminal.x() + terminal.width() / 2.0 + sx as f32).round() as i32;
         let ty = (terminal.y() + terminal.height() / 2.0 + sy as f32).round() as i32;
+        let before_terminal = split.position();
         xdo(&[
             "mousemove",
             "--window",
@@ -7604,7 +7660,7 @@ mod tests {
         pump_for(Duration::from_millis(300));
         assert_eq!(
             split.position(),
-            centre,
+            before_terminal,
             "a double click in the terminal left the divider alone"
         );
         println!(

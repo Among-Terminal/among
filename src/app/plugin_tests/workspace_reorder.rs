@@ -14,6 +14,17 @@ fn references(ctx: &Window) -> Vec<u64> {
 }
 
 fn point(ctx: &Window, index: i32, fraction: f64) -> (i32, i32) {
+    // A row can exist while its last rebuild has not been allocated yet; using
+    // its zero bounds would aim at the window corner and leave the drag target
+    // unchanged.
+    wait_for(
+        || {
+            ctx.workspace_list
+                .row_at_index(index)
+                .is_some_and(|row| row.width() > 32 && row.height() > 16)
+        },
+        Duration::from_secs(15),
+    );
     let row = ctx.workspace_list.row_at_index(index).unwrap();
     let bounds = row.compute_bounds(&ctx.window).unwrap();
     let (x, y) = ctx.window.surface_transform();
