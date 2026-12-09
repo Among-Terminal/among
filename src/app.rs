@@ -7443,6 +7443,21 @@ mod tests {
             "the terminal content landed on a cell boundary: ({after} - {leading_chrome}) % {}",
             cell.width
         );
+        // Independent of the chrome measurement, the allocated terminal content
+        // must be a whole number of cells once the frame has settled.
+        let settled = ctx
+            .state
+            .borrow()
+            .pane(PaneId(1))
+            .map(|pane| pane.terminal().clone())
+            .expect("the leading pane exists");
+        assert_eq!(
+            settled.width() % cell.width,
+            0,
+            "the settled terminal content is a whole number of cells: {} % {}",
+            settled.width(),
+            cell.width
+        );
         // The hint reports the leading terminal's own size, not the frame's.
         // It is read while the last motion may still be settling, so the exact
         // column count is checked by the `hint_terminal_size` unit test rather
