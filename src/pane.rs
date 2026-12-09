@@ -336,7 +336,17 @@ impl Pane {
             button.set_tooltip_text(Some("Restore pane"));
             button.update_property(&[gtk::accessible::Property::Label("Restore pane")]);
             button.set_valign(gtk::Align::Center);
-            button.connect_clicked(move |_| callback());
+            // The button belongs to one expansion. A late activation from a
+            // queued click must not act again after the layout has been
+            // restored, even when a generation check would otherwise have to
+            // win a race with it.
+            let used = Rc::new(std::cell::Cell::new(false));
+            button.connect_clicked(move |_| {
+                if used.replace(true) {
+                    return;
+                }
+                callback();
+            });
             header.append(&button);
         }
 

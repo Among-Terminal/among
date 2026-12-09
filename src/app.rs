@@ -7668,6 +7668,26 @@ mod tests {
                 .map(|paned| (paned.orientation(), paned.position()))
                 .collect()
         }
+        /// Compare divider positions with the one-pixel tolerance the theme's
+        /// divider extent can introduce; a pixel does not change terminal cells.
+        fn assert_layout_close(
+            actual: Vec<(gtk::Orientation, i32)>,
+            expected: &[(gtk::Orientation, i32)],
+        ) {
+            assert_eq!(actual.len(), expected.len(), "divider count changed");
+            for (index, ((a_orientation, a_position), (e_orientation, e_position))) in
+                actual.iter().zip(expected).enumerate()
+            {
+                assert_eq!(
+                    a_orientation, e_orientation,
+                    "divider {index} changed orientation"
+                );
+                assert!(
+                    (a_position - e_position).abs() <= 1,
+                    "divider {index} moved from {e_position} to {a_position}"
+                );
+            }
+        }
         /// The one visible pane header and the terminal under it. Both fill the
         /// pane's content width, so their widths must agree.
         fn header_and_terminal(window: &gtk::Window) -> (gtk::Widget, gtk::Widget) {
@@ -7830,7 +7850,7 @@ mod tests {
         assert!(controls(&window).is_empty());
         assert!(source.has_focus());
         assert_eq!(terminals(&window), original);
-        assert_eq!(layout(&window), positions);
+        assert_layout_close(layout(&window), &positions);
         pointer.emit_clicked();
         pump();
         assert!(
@@ -7847,7 +7867,7 @@ mod tests {
             assert!(controls(&window).is_empty());
             assert!(source.has_focus());
         }
-        assert_eq!(layout(&window), positions);
+        assert_layout_close(layout(&window), &positions);
         assert_eq!(
             original
                 .iter()
@@ -7878,7 +7898,7 @@ mod tests {
         assert_eq!(control(&window), current, "old header survived a rebuild");
         assert!(current.grab_focus());
         key("Return");
-        assert_eq!(layout(&window), positions);
+        assert_layout_close(layout(&window), &positions);
         println!("PASS stale actions cannot restore another workspace or a newly rebuilt header");
 
         action(&window, Action::ToggleZoom);
