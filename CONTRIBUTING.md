@@ -111,6 +111,23 @@ and tooling tests do not link GTK or need a display. The official plugins
 [`Among-Terminal/among-plugins`](https://github.com/Among-Terminal/among-plugins);
 this repository neither builds nor ships them.
 
+### Review gate
+
+`scripts/check-review-threads.sh` runs in the Review gate workflow. It fails
+while CodeRabbit is still reviewing, when its review did not succeed, or while a
+CodeRabbit review thread is unresolved. Fix the finding or reply with a named
+reason and resolve the thread; the `CodeRabbit review gate` check is required on
+`main`.
+
+Merge through the local counterpart so the same rule applies without CI:
+
+```sh
+scripts/merge-pr.sh <pr-number> --squash
+```
+
+It runs the gate and only then calls `gh pr merge`; a bare `gh pr merge` skips
+the local check. CI enforces the same check on the pull request.
+
 On X11 with Openbox, private D-Bus, xdotool, xprop and ImageMagick installed,
 build the application, tools and the host test executable, then drive real windows
 through the Rust tooling:
