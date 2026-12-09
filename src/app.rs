@@ -5696,9 +5696,7 @@ fn leading_frame_size(ctx: &Window, path: &[usize]) -> Option<(i32, i32)> {
     let state = ctx.state.borrow();
     let workspace = state.workspaces.active();
     let id = workspace.nodes.first_pane_at(path)?;
-    let frame = state.pane(id)?.widget()?;
-    let (width, height) = (frame.width(), frame.height());
-    (width > 0 && height > 0).then_some((width, height))
+    state.pane(id)?.frame_size()
 }
 
 /// Pick the chrome extent that lies along a paned's divider axis.

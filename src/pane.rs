@@ -934,13 +934,34 @@ impl Pane {
     /// difference from the live widgets keeps the divider's cell floor honest
     /// without hard-coding theme padding.
     pub fn chrome(&self) -> (i32, i32) {
-        let Some(frame) = self.widget() else {
+        let Some((width, height)) = self.frame_size() else {
             return (0, 0);
         };
         (
-            (frame.width() - self.terminal.width()).max(0),
-            (frame.height() - self.terminal.height()).max(0),
+            (width - self.terminal.width()).max(0),
+            (height - self.terminal.height()).max(0),
         )
+    }
+
+    /// The pane frame's allocated size, including its CSS border.
+    ///
+    /// `Widget::width()` and `height()` report the content size after GTK
+    /// subtracts the CSS border and padding, but the divider sizes the whole
+    /// allocation. `compute_bounds` against the frame itself gives the border
+    /// box, so the difference from the terminal includes the border.
+    pub fn frame_size(&self) -> Option<(i32, i32)> {
+        let frame = self.widget()?;
+        if let Some(bounds) = frame.compute_bounds(&frame) {
+            let (width, height) = (
+                bounds.width().round() as i32,
+                bounds.height().round() as i32,
+            );
+            if width > 0 && height > 0 {
+                return Some((width, height));
+            }
+        }
+        let (width, height) = (frame.width(), frame.height());
+        (width > 0 && height > 0).then_some((width, height))
     }
 
     /// Record the title the terminal has reported and show it.
