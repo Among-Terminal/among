@@ -311,9 +311,13 @@ fn serve_managed(mode: &str) -> std::io::Result<()> {
                     && !std::path::Path::new("allow-status").exists()
                 {
                     std::fs::write("status-held", b"yes")?;
+                    // A test that must observe the reply during a later gesture
+                    // marks the hold explicitly instead of racing a timeout: it
+                    // writes its own allow-status when that gesture has started.
+                    let no_timeout = std::path::Path::new("hold-summary-no-timeout").exists();
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
                     while !std::path::Path::new("allow-status").exists()
-                        && std::time::Instant::now() < deadline
+                        && (no_timeout || std::time::Instant::now() < deadline)
                     {
                         std::thread::sleep(std::time::Duration::from_millis(2));
                     }

@@ -849,9 +849,14 @@ pub fn run(binary: &Path, scratch: &Path) -> Result<PathBuf> {
     let before = h.snapshot()?["workspaces"][0]["layout"]["ratio"]
         .as_f64()
         .ok_or("divider ratio missing")?;
-    h.move_mouse(origin[0] + divider + 1, origin[1] + area[1] / 2)?;
+    // Press away from mid-height: a nested horizontal divider can meet the
+    // root divider there, and at a crossing the innermost visible handle wins.
+    // This check is about the root ratio, so the point must be unambiguously
+    // on the root divider.
+    let drag_y = origin[1] + area[1] / 4;
+    h.move_mouse(origin[0] + divider + 1, drag_y)?;
     h.xdo(&["mousedown", "1"])?;
-    h.move_mouse(origin[0] + divider + 81, origin[1] + area[1] / 2)?;
+    h.move_mouse(origin[0] + divider + 81, drag_y)?;
     h.xdo(&["mouseup", "1"])?;
     let changed = Instant::now();
     h.wait(3, |this| {

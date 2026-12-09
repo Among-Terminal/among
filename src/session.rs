@@ -732,14 +732,34 @@ mod tests {
     #[test]
     fn limits_depth_counts_size_and_ratios() {
         let mut snapshot = fixture();
+        // One valid two-pane fixture, so each bad ratio is the only reason the
+        // snapshot can be rejected. Without the matching directory the old
+        // cases passed because of the directory count, not the ratio.
+        snapshot.workspaces[0].layout = SavedNode::Split {
+            orientation: SavedOrientation::Vertical,
+            ratio: 0.5,
+            first: Box::new(SavedNode::Pane { id: 1 }),
+            second: Box::new(SavedNode::Pane { id: 2 }),
+        };
+        snapshot.workspaces[0]
+            .directories
+            .push(SavedDirectory { pane: 2, cwd: None });
+        assert!(
+            snapshot.validate().is_ok(),
+            "the two-pane fixture must be valid before changing only its ratio"
+        );
         for ratio in [f64::NAN, f64::INFINITY, 0.0, 1.0, -0.1, 1.1] {
-            snapshot.workspaces[0].layout = SavedNode::Split {
-                orientation: SavedOrientation::Vertical,
-                ratio,
-                first: Box::new(SavedNode::Pane { id: 1 }),
-                second: Box::new(SavedNode::Pane { id: 2 }),
+            let SavedNode::Split { ratio: stored, .. } = &mut snapshot.workspaces[0].layout else {
+                unreachable!("the fixture layout is a split")
             };
-            assert!(snapshot.validate().is_err(), "{ratio} was accepted");
+            *stored = ratio;
+            let error = snapshot
+                .validate()
+                .expect_err(&format!("{ratio} was accepted"));
+            assert!(
+                error.contains("split ratio"),
+                "{ratio} was rejected for another reason: {error}"
+            );
         }
         // A narrow pane is valid; the layout enforces its own one-cell floor.
         let mut narrow = fixture();

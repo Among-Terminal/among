@@ -87,46 +87,176 @@ pub fn minimum_cell(cell: CellSize, orientation: crate::tree::Orientation) -> i3
     extent.max(1)
 }
 
+/// The positions a divider may take while each side keeps one whole cell.
+///
+/// A divider controls the whole child frame, but a terminal shows cells inside
+/// that frame only after the pane's own chrome: its border, header and, when
+/// visible, footer. `leading_chrome` and `trailing_chrome` are those extents
+/// along the divider's axis. Reserving them here is what stops a position that
+/// technically leaves a cell of frame from showing no cell at all.
+///
+/// The returned range is empty when the split cannot hold both cells and both
+/// chromes; the caller then falls back to the widget's own limits. A `cell` of
+/// zero or less means metrics are unknown, so no cell limit is applied.
+pub fn divider_limits(
+    children_extent: i32,
+    cell: i32,
+    min_position: i32,
+    max_position: i32,
+    leading_chrome: i32,
+    trailing_chrome: i32,
+) -> (i32, i32) {
+    if cell <= 0 {
+        return (min_position, max_position);
+    }
+    let leading_chrome = leading_chrome.max(0);
+    let trailing_chrome = trailing_chrome.max(0);
+    let lower = min_position.max(cell.saturating_add(leading_chrome));
+    let upper = max_position.min(
+        children_extent
+            .saturating_sub(cell)
+            .saturating_sub(trailing_chrome),
+    );
+    (lower, upper)
+}
+
 /// Snap a divider position to whole terminal cells.
 ///
-/// `position` and the result are the leading child's extent along the divider's
-/// axis, in pixels. `children_extent` is the space both children share with the
-/// divider excluded. `min_position` and `max_position` are the widget's own
-/// limits. A `cell` of zero or less means the terminal has not reported metrics
-/// yet; the position is then only clamped.
+/// `position` and the result are the leading child's frame extent along the
+/// divider's axis, in pixels. `children_extent` is the space both children
+/// share with the divider excluded. `min_position` and `max_position` are the
+/// widget's own limits. `leading_chrome` and `trailing_chrome` are the pixels
+/// each side spends before its terminal content. A `cell` of zero or less means
+/// the terminal has not reported metrics yet; the position is then only
+/// clamped.
 ///
-/// The result is a whole number of cells and stays inside the widget's limits.
-/// When the split cannot hold one cell on each side, snapping is skipped rather
-/// than forcing a position the widget would reject.
+/// The result puts the terminal content on a whole number of cells and stays
+/// inside the widget's limits. When the split cannot hold one cell on each
+/// side, snapping is skipped rather than forcing a position the widget would
+/// reject. When the split has room for both chromes and both cells but no cell
+/// boundary lies inside that room, the position is clamped to the room instead
+/// of dropping to the widget's limit and starving the trailing side.
 pub fn snap_position(
     position: i32,
     cell: i32,
     children_extent: i32,
     min_position: i32,
     max_position: i32,
+    leading_chrome: i32,
+    trailing_chrome: i32,
 ) -> i32 {
     let clamp = |value: i32| value.clamp(min_position, max_position);
     if cell <= 0 {
         return clamp(position);
     }
-    if children_extent < cell.saturating_mul(2) {
+    let leading_chrome = leading_chrome.max(0);
+    let trailing_chrome = trailing_chrome.max(0);
+    if children_extent
+        < cell
+            .saturating_mul(2)
+            .saturating_add(leading_chrome)
+            .saturating_add(trailing_chrome)
+    {
         return clamp(position);
     }
-    // The leading pane must keep one whole cell, and the trailing pane must
-    // keep one too. `max_position` already accounts for the trailing child's
-    // own minimum, which may be smaller than a cell.
-    let lower = min_position.max(cell);
-    let upper = max_position.min(children_extent - cell);
+    let (lower, upper) = divider_limits(
+        children_extent,
+        cell,
+        min_position,
+        max_position,
+        leading_chrome,
+        trailing_chrome,
+    );
     if lower > upper {
         return clamp(position);
     }
-    let first_cell = (lower + cell - 1) / cell;
-    let last_cell = upper / cell;
+    // Cell boundaries are counted from the leading terminal's content, so the
+    // frame gets the chrome plus a whole number of cells.
+    let content_lower = lower - leading_chrome;
+    let content_upper = (upper - leading_chrome).max(0);
+    let first_cell = content_lower / cell + i32::from(content_lower % cell != 0);
+    let last_cell = content_upper / cell;
     if first_cell > last_cell {
-        return clamp(position);
+        return position.clamp(lower, upper);
     }
-    let wanted = (f64::from(position) / f64::from(cell)).round() as i32;
-    (wanted.clamp(first_cell, last_cell) * cell).clamp(min_position, max_position)
+    let wanted = (f64::from(position - leading_chrome) / f64::from(cell)).round() as i32;
+    (leading_chrome + wanted.clamp(first_cell, last_cell) * cell).clamp(lower, upper)
+}
+
+/// The position one keyboard step asks for.
+///
+/// A share-sized step can round back into the cell the divider already sits on,
+/// which would make a repeated key press ask for the same position forever. In
+/// that case the next legal cell boundary in the requested direction is used,
+/// so a step that produces movement keeps its nominal size and a step that
+/// would not still advances. Without cell metrics there is no grid to advance
+/// along, so the clamped nominal step is returned unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn stepped_position(
+    current: i32,
+    step: i32,
+    cell: i32,
+    children_extent: i32,
+    min_position: i32,
+    max_position: i32,
+    leading_chrome: i32,
+    trailing_chrome: i32,
+    grows: bool,
+) -> i32 {
+    let desired = if grows {
+        current.saturating_add(step)
+    } else {
+        current.saturating_sub(step)
+    };
+    let snap = |position: i32| {
+        snap_position(
+            position,
+            cell,
+            children_extent,
+            min_position,
+            max_position,
+            leading_chrome,
+            trailing_chrome,
+        )
+    };
+    let target = snap(desired);
+    if target != current || cell <= 0 {
+        return target;
+    }
+    let adjacent = if grows {
+        current.saturating_add(cell)
+    } else {
+        current.saturating_sub(cell)
+    };
+    snap(adjacent)
+}
+
+/// The terminal size a resize hint should show inside a pane frame.
+///
+/// `along` is the frame extent on the divider's axis and `cross` the other
+/// axis. `chrome` is the leading pane's frame-minus-terminal extent on both
+/// axes. Reporting the terminal rather than the frame is what keeps the hint
+/// from promising a row or column the pane does not actually show.
+pub fn hint_terminal_size(
+    horizontal: bool,
+    along: i32,
+    cross: i32,
+    cell: CellSize,
+    chrome: (i32, i32),
+) -> (i32, i32) {
+    let (along_chrome, cross_chrome) = if horizontal {
+        (chrome.0, chrome.1)
+    } else {
+        (chrome.1, chrome.0)
+    };
+    let along = (along - along_chrome).max(0);
+    let cross = (cross - cross_chrome).max(0);
+    let (columns, rows) = if horizontal {
+        cells_for(along, cross, cell)
+    } else {
+        cells_for(cross, along, cell)
+    };
+    (columns as i32, rows as i32)
 }
 
 /// The pixel box a pane occupies within a layout of the given size.
@@ -260,38 +390,81 @@ mod tests {
     #[test]
     fn a_divider_position_snaps_to_a_cell_boundary() {
         // 95px with 9px cells is between 10 and 11 cells; 11 is nearer.
-        assert_eq!(snap_position(95, 9, 400, 0, 400), 99);
+        assert_eq!(snap_position(95, 9, 400, 0, 400, 0, 0), 99);
         // 89px is nearer 10 cells than 9.
-        assert_eq!(snap_position(89, 9, 400, 0, 400), 90);
+        assert_eq!(snap_position(89, 9, 400, 0, 400, 0, 0), 90);
     }
 
     #[test]
     fn a_divider_keeps_one_cell_on_each_side() {
         // Asking for zero cells leaves the leading side at one whole cell.
-        assert_eq!(snap_position(2, 9, 400, 0, 400), 9);
+        assert_eq!(snap_position(2, 9, 400, 0, 400, 0, 0), 9);
         // Asking for everything leaves the trailing side at one whole cell.
-        assert_eq!(snap_position(398, 9, 400, 0, 400), 387);
+        assert_eq!(snap_position(398, 9, 400, 0, 400, 0, 0), 387);
     }
 
     #[test]
     fn a_split_without_room_for_two_cells_only_clamps() {
         // 10px cannot hold two 9px cells; the position is not snapped.
-        assert_eq!(snap_position(4, 9, 10, 0, 10), 4);
-        assert_eq!(snap_position(4, 9, 10, 2, 8), 4);
+        assert_eq!(snap_position(4, 9, 10, 0, 10, 0, 0), 4);
+        assert_eq!(snap_position(4, 9, 10, 2, 8, 0, 0), 4);
     }
 
     #[test]
     fn unknown_cell_metrics_do_not_snap() {
-        assert_eq!(snap_position(95, 0, 400, 0, 400), 95);
-        assert_eq!(snap_position(-5, 0, 400, 0, 400), 0);
+        assert_eq!(snap_position(95, 0, 400, 0, 400, 0, 0), 95);
+        assert_eq!(snap_position(-5, 0, 400, 0, 400, 0, 0), 0);
     }
 
     #[test]
     fn a_snapped_position_respects_the_widget_limits() {
         // The nearest cell boundary above the widget's maximum is not used.
-        assert_eq!(snap_position(395, 9, 400, 0, 391), 387);
+        assert_eq!(snap_position(395, 9, 400, 0, 391, 0, 0), 387);
         // The widget's own minimum above the cell floor wins.
-        assert_eq!(snap_position(2, 9, 400, 20, 400), 27);
+        assert_eq!(snap_position(2, 9, 400, 20, 400, 0, 0), 27);
+    }
+
+    #[test]
+    fn a_position_reserves_pane_chrome_before_a_whole_cell() {
+        // A 18px row plus 28px of header and borders leaves the leading side
+        // at 46px; the trailing side keeps the same room at the other end.
+        assert_eq!(snap_position(0, 18, 400, 0, 400, 28, 28), 46);
+        assert_eq!(snap_position(400, 18, 400, 0, 400, 28, 28), 352);
+        // Snapping starts at the terminal content, so the frame carries the
+        // chrome plus whole cells rather than being a multiple of a cell.
+        assert_eq!(snap_position(180, 18, 400, 0, 400, 28, 28), 172);
+    }
+
+    #[test]
+    fn no_cell_boundary_inside_the_room_clamps_to_the_room() {
+        // 60px and 61px both leave room for an 18px cell on each side, but
+        // neither is a multiple of 18. The request must not fall back to the
+        // widget limit and starve the trailing side.
+        assert_eq!(snap_position(79, 18, 79, 60, 79, 0, 0), 61);
+        assert_eq!(snap_position(60, 18, 79, 60, 79, 0, 0), 60);
+    }
+
+    #[test]
+    fn a_keyboard_step_advances_when_it_snaps_back() {
+        // 150px of room and 18px cells: a 5% step is 8px. From 72px both 80
+        // and 64 round back into the same cell, so the step must take the
+        // adjacent cell boundary instead of repeating the same request.
+        assert_eq!(stepped_position(72, 8, 18, 150, 0, 150, 0, 0, true), 90);
+        assert_eq!(stepped_position(72, 8, 18, 150, 0, 150, 0, 0, false), 54);
+        // A nominal step that produces movement keeps its snapped result.
+        assert_eq!(stepped_position(36, 20, 18, 150, 0, 150, 0, 0, true), 54);
+        // Without metrics there is no grid to advance along.
+        assert_eq!(stepped_position(72, 8, 0, 150, 0, 150, 0, 0, true), 80);
+    }
+
+    #[test]
+    fn a_resize_hint_measures_the_terminal_inside_the_frame() {
+        // A side-by-side frame: its border and header are not terminal space.
+        assert_eq!(hint_terminal_size(true, 940, 800, CELL, (2, 28)), (104, 42));
+        // A stacked frame subtracts the chrome along the other axis.
+        assert_eq!(hint_terminal_size(false, 500, 800, CELL, (2, 28)), (88, 26));
+        // Without chrome the frame would overstate the row count.
+        assert_eq!(hint_terminal_size(true, 940, 800, CELL, (0, 0)), (104, 44));
     }
 
     #[test]

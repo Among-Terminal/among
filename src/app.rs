@@ -549,6 +549,9 @@ struct DividerDrag {
     paned: gtk::Paned,
     start_position: i32,
     cell: Option<CellSize>,
+    /// The split's path, so the drag can find the two panes whose chrome the
+    /// cell floor has to reserve.
+    path: Vec<usize>,
 }
 
 /// The press that opened the double-click interval on a divider.
@@ -561,6 +564,10 @@ struct DividerPress {
 
 /// How far outside the divider a pointer still counts as being on it.
 const DIVIDER_SLOP: f64 = 4.0;
+
+/// How far a second press may land from the first and still count as a double
+/// click. The same tolerance decides when motion has made a press a drag.
+const DIVIDER_CLICK_SLOP: f64 = 6.0;
 
 /// Install the application stylesheet.
 ///
@@ -819,6 +826,9 @@ fn build_with_writer(
     resize_hint.set_visible(false);
     resize_hint.set_halign(gtk::Align::Start);
     resize_hint.set_valign(gtk::Align::Start);
+    // The hint is placed from the physical left edge, so keep GTK's logical
+    // Start from mirroring that placement again in a right-to-left split.
+    resize_hint.set_direction(gtk::TextDirection::Ltr);
     pane_overlay.add_overlay(&resize_hint);
 
     let workspace_list = gtk::ListBox::new();
@@ -3630,6 +3640,9 @@ fn rebuild_panes(ctx: &Window) {
     // The paneds this drag refers to are about to be destroyed; a hint for a
     // divider that no longer exists would outlive its own gesture.
     ctx.divider_drag.borrow_mut().take();
+    // A press recorded against the old layout must not pair with a press on a
+    // divider in the new one: the paths can match while the splits differ.
+    ctx.divider_press.borrow_mut().take();
     ctx.resize_hint.set_visible(false);
     let generation = ctx.state.borrow().layout_generation.wrapping_add(1);
     ctx.state.borrow_mut().layout_generation = generation;
@@ -5524,18 +5537,18 @@ fn resize_focused_divider(ctx: &Window, direction: Direction) {
     }
     let step = ((f64::from(children) * RESIZE_STEP).round() as i32).max(1);
     let current = paned.position();
-    let desired = if grows {
-        current.saturating_add(step)
-    } else {
-        current.saturating_sub(step)
-    };
     let cell_extent = cell_extent(cell, paned.orientation());
-    let target = crate::size::snap_position(
-        desired,
+    let (leading, trailing) = split_chrome(ctx, &path);
+    let target = crate::size::stepped_position(
+        current,
+        step,
         cell_extent,
         children,
         paned.min_position(),
         paned.max_position(),
+        chrome_along(leading, paned.orientation()),
+        chrome_along(trailing, paned.orientation()),
+        grows,
     );
     if target == current {
         return;
@@ -5633,23 +5646,80 @@ fn children_extent(paned: &gtk::Paned) -> i32 {
     if start > 0 && end > 0 {
         start + end
     } else {
-        let total = if horizontal {
-            paned.width()
-        } else {
-            paned.height()
-        };
-        (total - 1).max(1)
+        // No allocation yet: the space is unknown rather than one pixel. A
+        // caller that treated this as usable would divide by a made-up extent
+        // and write a bogus ratio after a split or workspace switch.
+        0
     }
 }
 
 /// The divider's own extent, measured from the space its children do not use.
 fn divider_extent(paned: &gtk::Paned) -> i32 {
+    let children = children_extent(paned);
+    if children <= 0 {
+        return 0;
+    }
     let total = if paned.orientation() == gtk::Orientation::Horizontal {
         paned.width()
     } else {
         paned.height()
     };
-    (total - children_extent(paned)).max(1)
+    (total - children).max(1)
+}
+
+/// The chrome the leading and trailing sides of a split spend along both axes.
+///
+/// The split's path names the two branches, and each branch's first pane owns
+/// the frame that the divider actually sizes. A pane that has not been built or
+/// allocated contributes zero, which falls back to the cell-only floor.
+fn split_chrome(ctx: &Window, path: &[usize]) -> ((i32, i32), (i32, i32)) {
+    let state = ctx.state.borrow();
+    let workspace = state.workspaces.active();
+    let chrome = |id: Option<crate::tree::PaneId>| {
+        id.and_then(|id| state.pane(id))
+            .map(|pane| pane.chrome())
+            .unwrap_or((0, 0))
+    };
+    let leading = chrome(workspace.nodes.first_pane_at(path));
+    let mut trailing_path = path.to_vec();
+    trailing_path.push(1);
+    let trailing = chrome(workspace.nodes.first_pane_at(&trailing_path));
+    (leading, trailing)
+}
+
+/// The leading leaf's live frame dimensions for a split.
+///
+/// The paned's own size is the whole leading branch, which can contain a
+/// nested split; the hint must describe the terminal that actually leads, so
+/// the leaf's frame is measured instead.
+fn leading_frame_size(ctx: &Window, path: &[usize]) -> Option<(i32, i32)> {
+    let state = ctx.state.borrow();
+    let workspace = state.workspaces.active();
+    let id = workspace.nodes.first_pane_at(path)?;
+    state.pane(id)?.frame_size()
+}
+
+/// Pick the chrome extent that lies along a paned's divider axis.
+fn chrome_along(chrome: (i32, i32), orientation: gtk::Orientation) -> i32 {
+    if orientation == gtk::Orientation::Horizontal {
+        chrome.0
+    } else {
+        chrome.1
+    }
+}
+
+/// The leading edge of a divider in the paned's own coordinates.
+///
+/// GTK mirrors a right-to-left horizontal paned: the stored position counts
+/// from the start side, which is the right edge on screen. Hit-testing and hint
+/// placement need the edge the user can see, so the mirror is applied here.
+fn physical_divider_position(paned: &gtk::Paned) -> i32 {
+    let horizontal = paned.orientation() == gtk::Orientation::Horizontal;
+    if horizontal && paned.direction() == gtk::TextDirection::Rtl {
+        (paned.width() - paned.position() - divider_extent(paned)).max(0)
+    } else {
+        paned.position()
+    }
 }
 
 /// The split whose divider is under `(x, y)` in pane-area coordinates.
@@ -5661,10 +5731,13 @@ fn split_at(ctx: &Window, x: f64, y: f64) -> Option<(Vec<usize>, gtk::Paned)> {
         if paned.width() <= 0 || paned.height() <= 0 {
             continue;
         }
-        let point = match paned.compute_point(
-            &ctx.pane_area,
-            &gtk::graphene::Point::new(x as f32, y as f32),
-        ) {
+        // The point arrives in pane-area coordinates. `compute_point` converts
+        // from the receiver to the target, so the receiver must be the area;
+        // the reverse call fed nested paneds their offset twice.
+        let point = match ctx
+            .pane_area
+            .compute_point(paned, &gtk::graphene::Point::new(x as f32, y as f32))
+        {
             Some(point) => point,
             None => continue,
         };
@@ -5679,7 +5752,9 @@ fn split_at(ctx: &Window, x: f64, y: f64) -> Option<(Vec<usize>, gtk::Paned)> {
         if cross < 0.0 || cross >= f64::from(cross_extent) {
             continue;
         }
-        let start = f64::from(paned.position());
+        // The visible handle is mirrored in RTL; `position()` is the logical
+        // start, so hit-testing it directly would miss the handle the user sees.
+        let start = f64::from(physical_divider_position(paned));
         let end = start + f64::from(divider_extent(paned));
         if (start - DIVIDER_SLOP..=end + DIVIDER_SLOP).contains(&along) {
             return Some((split.path.clone(), paned.clone()));
@@ -5722,7 +5797,7 @@ fn install_divider_pointer(ctx: &Window) {
     });
     drag.connect_cancel({
         let ctx = ctx.handle();
-        move |_, _| end_divider_drag(&ctx)
+        move |_, _| cancel_divider_drag(&ctx)
     });
     ctx.pane_area.add_controller(drag);
 }
@@ -5749,7 +5824,7 @@ fn begin_divider_press(
     let double = ctx.divider_press.borrow().as_ref().is_some_and(|last| {
         last.path == path
             && now.saturating_sub(last.at) <= 400_000
-            && (x - last.x).hypot(y - last.y) <= 6.0
+            && (x - last.x).hypot(y - last.y) <= DIVIDER_CLICK_SLOP
     });
     if double {
         ctx.divider_press.borrow_mut().take();
@@ -5773,31 +5848,43 @@ fn begin_divider_press(
         start_position: paned.position(),
         paned,
         cell,
+        path,
     });
 }
 
 /// Show the hint once the claimed press has become a drag.
 fn show_divider_hint(ctx: &Window) {
-    let Some((paned, cell)) = ctx
+    let Some((paned, cell, path)) = ctx
         .divider_drag
         .borrow()
         .as_ref()
-        .map(|drag| (drag.paned.clone(), drag.cell))
+        .map(|drag| (drag.paned.clone(), drag.cell, drag.path.clone()))
     else {
         return;
     };
-    update_resize_hint(ctx, &paned, paned.position(), cell);
+    let (leading, _) = split_chrome(ctx, &path);
+    let frame = leading_frame_size(ctx, &path);
+    update_resize_hint(ctx, &paned, paned.position(), cell, leading, frame);
 }
 
 fn update_divider_drag(ctx: &Window, dx: f64, dy: f64) {
-    let Some((paned, start, cell)) = ctx
-        .divider_drag
-        .borrow()
-        .as_ref()
-        .map(|drag| (drag.paned.clone(), drag.start_position, drag.cell))
-    else {
+    let Some((paned, start, cell, path)) = ctx.divider_drag.borrow().as_ref().map(|drag| {
+        (
+            drag.paned.clone(),
+            drag.start_position,
+            drag.cell,
+            drag.path.clone(),
+        )
+    }) else {
         return;
     };
+    // A small movement during a click is tolerated by the double-click
+    // distance check, so only motion beyond that tolerance makes this a drag.
+    // `drag-begin` is not enough to decide: GTK emits it for a claimed press
+    // before any motion.
+    if dx.hypot(dy) > DIVIDER_CLICK_SLOP {
+        ctx.divider_press.borrow_mut().take();
+    }
     let horizontal = paned.orientation() == gtk::Orientation::Horizontal;
     let rtl = horizontal && paned.direction() == gtk::TextDirection::Rtl;
     let offset = divider_offset(horizontal, rtl, dx, dy);
@@ -5805,6 +5892,7 @@ fn update_divider_drag(ctx: &Window, dx: f64, dy: f64) {
     if children <= 0 {
         return;
     }
+    let (leading, trailing) = split_chrome(ctx, &path);
     let desired = start.saturating_add(offset.round() as i32);
     let target = crate::size::snap_position(
         desired,
@@ -5812,9 +5900,32 @@ fn update_divider_drag(ctx: &Window, dx: f64, dy: f64) {
         children,
         paned.min_position(),
         paned.max_position(),
+        chrome_along(leading, paned.orientation()),
+        chrome_along(trailing, paned.orientation()),
     );
     paned.set_position(target);
-    update_resize_hint(ctx, &paned, target, cell);
+    let frame = leading_frame_size(ctx, &path);
+    update_resize_hint(ctx, &paned, target, cell, leading, frame);
+    // GTK queues the child allocation, so the frame read above is the previous
+    // size. Refresh once that allocation has been applied, otherwise a stopped
+    // pointer leaves the hint's cell count one step behind.
+    let handle = ctx.handle();
+    glib::idle_add_local_once(move || {
+        let Some((current, path, cell)) = handle
+            .divider_drag
+            .borrow()
+            .as_ref()
+            .map(|drag| (drag.paned.clone(), drag.path.clone(), drag.cell))
+        else {
+            return;
+        };
+        if current != paned {
+            return;
+        }
+        let (leading, _) = split_chrome(&handle, &path);
+        let frame = leading_frame_size(&handle, &path);
+        update_resize_hint(&handle, &current, current.position(), cell, leading, frame);
+    });
 }
 
 /// The pointer distance along a divider's axis, mirrored for a right-to-left
@@ -5835,6 +5946,15 @@ fn end_divider_drag(ctx: &Window) {
     ctx.resize_hint.set_visible(false);
     sync_ratios_to_widgets(ctx);
     reconcile_panes(ctx);
+}
+
+/// End a cancelled drag, dropping the double-click candidate with it.
+///
+/// A cancelled gesture was never a completed click; keeping the press would
+/// let the next press on the same divider reset the split.
+fn cancel_divider_drag(ctx: &Window) {
+    ctx.divider_press.borrow_mut().take();
+    end_divider_drag(ctx);
 }
 
 fn reset_split_to_even(ctx: &Window, paned: &gtk::Paned, path: &[usize]) {
@@ -5865,7 +5985,19 @@ fn resize_hint_text(percent: i32, sizes: Option<(i32, i32)>) -> String {
 }
 
 /// Show or refresh the size hint beside the divider.
-fn update_resize_hint(ctx: &Window, paned: &gtk::Paned, position: i32, cell: Option<CellSize>) {
+///
+/// `chrome` is the leading pane's frame-minus-terminal extents and `frame` its
+/// live frame size. They report the terminal's own size: the frame can have
+/// room for a row while the terminal inside it has none, and a nested leading
+/// branch is larger than the leaf the hint describes.
+fn update_resize_hint(
+    ctx: &Window,
+    paned: &gtk::Paned,
+    position: i32,
+    cell: Option<CellSize>,
+    chrome: (i32, i32),
+    frame: Option<(i32, i32)>,
+) {
     let children = children_extent(paned);
     if children <= 0 {
         ctx.resize_hint.set_visible(false);
@@ -5874,21 +6006,29 @@ fn update_resize_hint(ctx: &Window, paned: &gtk::Paned, position: i32, cell: Opt
     let percent = ((f64::from(position) / f64::from(children)) * 100.0)
         .round()
         .clamp(0.0, 100.0) as i32;
-    let sizes = cell.filter(|cell| cell.is_usable()).map(|cell| {
-        let horizontal = paned.orientation() == gtk::Orientation::Horizontal;
-        if horizontal {
-            (position / cell.width, paned.height() / cell.height)
-        } else {
-            (paned.width() / cell.width, position / cell.height)
+    let sizes = match (cell.filter(|cell| cell.is_usable()), frame) {
+        (Some(cell), Some((width, height))) => {
+            let horizontal = paned.orientation() == gtk::Orientation::Horizontal;
+            let (along, cross) = if horizontal {
+                (width, height)
+            } else {
+                (height, width)
+            };
+            Some(crate::size::hint_terminal_size(
+                horizontal, along, cross, cell, chrome,
+            ))
         }
-    });
+        _ => None,
+    };
     let text = resize_hint_text(percent, sizes);
     ctx.resize_hint.set_text(&text);
     ctx.resize_hint.set_visible(true);
 
     let horizontal = paned.orientation() == gtk::Orientation::Horizontal;
+    // The hint sits beside the handle the user sees, which in RTL is mirrored.
+    let handle = f64::from(physical_divider_position(paned));
     let (px, py) = if horizontal {
-        (position as f32, paned.height() as f32 / 2.0)
+        (handle as f32, paned.height() as f32 / 2.0)
     } else {
         (paned.width() as f32 / 2.0, position as f32)
     };
@@ -7245,6 +7385,14 @@ mod tests {
             .unwrap();
         let split = paned(&window);
         let before = split.position();
+        // The divider sizes the pane frame; the terminal starts after its
+        // border, so the cell grid is counted from there.
+        let leading_chrome = ctx
+            .state
+            .borrow()
+            .pane(PaneId(1))
+            .map(|pane| pane.chrome().0)
+            .unwrap_or(0);
         let (x, y) = divider_point(&window, &split);
         xdo(&["mousemove", "--window", &id, &x.to_string(), &y.to_string()]);
         xdo(&["mousedown", "1"]);
@@ -7262,6 +7410,23 @@ mod tests {
             ctx.resize_hint.is_visible(),
             "the hint is visible while the divider is dragged"
         );
+        // The frame allocation is queued after `set_position`; the hint is
+        // refreshed once it settles, so it reports the leading terminal's size.
+        let leading = ctx
+            .state
+            .borrow()
+            .pane(PaneId(1))
+            .map(|pane| pane.terminal().clone())
+            .expect("the leading pane exists");
+        let expected = format!(
+            "{}×{}",
+            leading.width() / cell.width,
+            leading.height() / cell.height
+        );
+        wait(
+            || ctx.resize_hint.is_visible() && ctx.resize_hint.text().contains(&expected),
+            "the hint matches the settled terminal size",
+        );
         let hint = ctx.resize_hint.text().to_string();
         assert!(hint.contains('%'), "the hint shows a share: {hint}");
         xdo(&["mouseup", "1"]);
@@ -7273,10 +7438,33 @@ mod tests {
         let after = split.position();
         assert_ne!(after, before, "the drag moved the divider");
         assert_eq!(
-            after % cell.width,
+            (after - leading_chrome).rem_euclid(cell.width),
             0,
-            "the divider landed on a cell boundary: {after} % {}",
+            "the terminal content landed on a cell boundary: ({after} - {leading_chrome}) % {}",
             cell.width
+        );
+        // Independent of the chrome measurement, the allocated terminal content
+        // must be a whole number of cells once the frame has settled.
+        let settled = ctx
+            .state
+            .borrow()
+            .pane(PaneId(1))
+            .map(|pane| pane.terminal().clone())
+            .expect("the leading pane exists");
+        assert_eq!(
+            settled.width() % cell.width,
+            0,
+            "the settled terminal content is a whole number of cells: {} % {}",
+            settled.width(),
+            cell.width
+        );
+        // The hint reports the leading terminal's own size, not the frame's.
+        // It is read while the last motion may still be settling, so the exact
+        // column count is checked by the `hint_terminal_size` unit test rather
+        // than by racing the live allocation here.
+        assert!(
+            hint.contains('×'),
+            "the hint should include the terminal size: {hint}"
         );
         // A drag that starts in the terminal is the terminal's, not the
         // divider's: no hint appears and the divider stays where it was.
@@ -7352,7 +7540,7 @@ mod tests {
         xdo(&["mouseup", "1"]);
         pump_for(Duration::from_millis(200));
         println!(
-            "PASS pointer drag landed on {after}px, a multiple of {}px; hint was {hint}",
+            "PASS pointer drag landed on {after}px, {leading_chrome}px of chrome plus a multiple of {}px; hint was {hint}",
             cell.width
         );
     }
@@ -7463,6 +7651,74 @@ mod tests {
             "double click centred the split: {centre} vs {}",
             children / 2
         );
+        // A completed drag must not seed a double click. Drag away and back to
+        // the same point, release, then click there: keeping the drag's press
+        // would make that click reset the split to centre.
+        for _ in 0..4 {
+            window
+                .activate_action(
+                    &format!(
+                        "win.{}",
+                        shortcuts::action_name(Action::ResizeDivider(
+                            crate::shortcuts::Direction::Left
+                        ))
+                    ),
+                    None,
+                )
+                .unwrap();
+            pump_for(Duration::from_millis(120));
+        }
+        let off = split.position();
+        assert!(
+            (off - children / 2).abs() > 8,
+            "the divider was moved off centre again"
+        );
+        let (dx, dy) = divider_point(&window, &split);
+        xdo(&[
+            "mousemove",
+            "--window",
+            &id,
+            &dx.to_string(),
+            &dy.to_string(),
+        ]);
+        xdo(&["mousedown", "1"]);
+        xdo(&[
+            "mousemove",
+            "--window",
+            &id,
+            &(dx + 40).to_string(),
+            &dy.to_string(),
+        ]);
+        pump_for(Duration::from_millis(80));
+        xdo(&[
+            "mousemove",
+            "--window",
+            &id,
+            &dx.to_string(),
+            &dy.to_string(),
+        ]);
+        pump_for(Duration::from_millis(80));
+        xdo(&["mouseup", "1"]);
+        pump_for(Duration::from_millis(150));
+        let after_drag = split.position();
+        assert!(
+            (after_drag - children / 2).abs() > 8,
+            "the drag left the divider off centre: {after_drag}"
+        );
+        xdo(&[
+            "mousemove",
+            "--window",
+            &id,
+            &dx.to_string(),
+            &dy.to_string(),
+        ]);
+        xdo(&["click", "1"]);
+        pump_for(Duration::from_millis(400));
+        assert!(
+            (split.position() - after_drag).abs() <= 1,
+            "a completed drag was treated as the first click of a double click: {} vs {after_drag}",
+            split.position()
+        );
         // A double click inside the terminal must leave the divider alone.
         let terminal = ctx
             .state
@@ -7474,6 +7730,7 @@ mod tests {
         let (sx, sy) = window.surface_transform();
         let tx = (terminal.x() + terminal.width() / 2.0 + sx as f32).round() as i32;
         let ty = (terminal.y() + terminal.height() / 2.0 + sy as f32).round() as i32;
+        let before_terminal = split.position();
         xdo(&[
             "mousemove",
             "--window",
@@ -7485,7 +7742,7 @@ mod tests {
         pump_for(Duration::from_millis(300));
         assert_eq!(
             split.position(),
-            centre,
+            before_terminal,
             "a double click in the terminal left the divider alone"
         );
         println!(
@@ -9408,8 +9665,11 @@ mod tests {
         // A 400px split with 9px cells: the floor is one cell, so shrinking
         // from the floor cannot move the divider further.
         let step = ((400.0 * RESIZE_STEP).round() as i32).max(1);
-        assert_eq!(crate::size::snap_position(9 - step, 9, 400, 0, 400), 9);
-        assert!(crate::size::snap_position(9 + step, 9, 400, 0, 400) > 9);
+        assert_eq!(
+            crate::size::snap_position(9 - step, 9, 400, 0, 400, 0, 0),
+            9
+        );
+        assert!(crate::size::snap_position(9 + step, 9, 400, 0, 400, 0, 0) > 9);
     }
 
     #[test]
