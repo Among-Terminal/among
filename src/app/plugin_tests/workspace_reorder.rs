@@ -279,17 +279,19 @@ fn real_plugin_updates_and_structural_changes_do_not_retarget_a_workspace_drag()
     let pid = std::fs::read_to_string(package.join("executed")).unwrap();
     let generation = ctx.state.borrow().plugins.running_generation(KEY).unwrap();
 
-    // The reply must stay held until this test starts the drag, not until a
-    // fixed timeout that row layout on a loaded machine can outlast.
+    // The reply must stay held until this test releases it, not until a fixed
+    // timeout that row layout on a loaded machine can outlast.
     std::fs::write(package.join("hold-summary-no-timeout"), b"yes").unwrap();
+    begin(&ctx, &window, 0);
+    hover(&ctx, &window, 2, true);
+    // Ask for the held reply only after the drag is running: layout waits must
+    // not run inside the host's request deadline.
     std::fs::write(package.join("hold-summary"), b"1").unwrap();
     ctx.summary_requested.borrow_mut().clear();
     wait_for(
         || package.join("status-held").exists(),
         Duration::from_secs(15),
     );
-    begin(&ctx, &window, 0);
-    hover(&ctx, &window, 2, true);
     let source_row = ctx.workspace_list.row_at_index(0).unwrap();
     // The drag is running now; the reply must still be unanswered so the next
     // assertion observes it arriving during the gesture.
@@ -316,14 +318,16 @@ fn real_plugin_updates_and_structural_changes_do_not_retarget_a_workspace_drag()
     std::fs::remove_file(package.join("status-held")).unwrap();
     std::fs::remove_file(package.join("summary-released")).unwrap();
     fresh_summaries(&ctx);
+    begin(&ctx, &window, 2);
+    hover(&ctx, &window, 0, false);
+    // Request the hold while the drag is running, so only the short gesture
+    // and drop sit between the request and its release.
     std::fs::write(package.join("hold-summary"), b"1").unwrap();
     ctx.summary_requested.borrow_mut().clear();
     wait_for(
         || package.join("status-held").exists(),
         Duration::from_secs(15),
     );
-    begin(&ctx, &window, 2);
-    hover(&ctx, &window, 0, false);
     release(&ctx);
     wait_for(|| references(&ctx) == [1, 2, 3], Duration::from_secs(15));
     let held_request = pending_status_request(&package, "1");

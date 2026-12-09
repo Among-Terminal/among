@@ -822,6 +822,9 @@ fn build_with_writer(
     resize_hint.set_visible(false);
     resize_hint.set_halign(gtk::Align::Start);
     resize_hint.set_valign(gtk::Align::Start);
+    // The hint is placed from the physical left edge, so keep GTK's logical
+    // Start from mirroring that placement again in a right-to-left split.
+    resize_hint.set_direction(gtk::TextDirection::Ltr);
     pane_overlay.add_overlay(&resize_hint);
 
     let workspace_list = gtk::ListBox::new();
