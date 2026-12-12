@@ -160,10 +160,10 @@ jobs:
               exit 1
             fi
           fi
-          # A re-run after a failed dispatch starts the draft; a re-run after a
-          # started one does not start it twice.
+          # A deleted tag can leave runs on an older commit. Only a run for
+          # this tag at this commit makes a repeated dispatch redundant.
           runs=$(gh run list --repo "$repo" --workflow release-draft.yml --branch "$TAG" \
-            --json databaseId --jq length)
+            --commit "$SHA" --json databaseId --jq length)
           if [ "$runs" = 0 ]; then
             gh workflow run release-draft.yml --repo "$repo" --ref "$TAG"
             echo "Started release-draft.yml on $TAG"
