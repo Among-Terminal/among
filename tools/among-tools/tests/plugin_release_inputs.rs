@@ -7,10 +7,8 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
-fn fixture() -> Result<PathBuf> {
-    let root = among_tools::scratch::fixture_root()?;
-    fs::create_dir_all(&root)?;
-    storage::private_directory(&root, "release-input-unit")
+fn fixture() -> Result<storage::TemporaryDirectory> {
+    storage::TemporaryDirectory::fixture("release-input-unit")
 }
 
 #[test]

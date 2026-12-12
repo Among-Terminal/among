@@ -67,17 +67,34 @@ pub fn private_directory(root: &Path, prefix: &str) -> Result<PathBuf> {
 }
 
 /// A newly reserved scratch directory, removed on early returns as well.
-pub struct TemporaryDirectory(PathBuf);
+pub struct TemporaryDirectory {
+    path: PathBuf,
+    retain: bool,
+}
 
 impl TemporaryDirectory {
     pub fn new(prefix: &str) -> Result<Self> {
-        private_directory(&std::env::temp_dir(), prefix).map(Self)
+        let path = private_directory(&std::env::temp_dir(), prefix)?;
+        Ok(Self {
+            path,
+            retain: false,
+        })
+    }
+
+    /// Only an explicit evidence root opts a fixture out of automatic cleanup.
+    pub fn fixture(prefix: &str) -> Result<Self> {
+        if std::env::var_os(crate::scratch::VARIABLE).is_some_and(|path| !path.is_empty()) {
+            let path = private_directory(&crate::scratch::root()?, prefix)?;
+            Ok(Self { path, retain: true })
+        } else {
+            Self::new(prefix)
+        }
     }
 }
 
 impl AsRef<Path> for TemporaryDirectory {
     fn as_ref(&self) -> &Path {
-        &self.0
+        &self.path
     }
 }
 
@@ -85,14 +102,17 @@ impl std::ops::Deref for TemporaryDirectory {
     type Target = Path;
 
     fn deref(&self) -> &Path {
-        &self.0
+        &self.path
     }
 }
 
 impl Drop for TemporaryDirectory {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.0) {
-            eprintln!("cannot remove {}: {error}", self.0.display());
+        if self.retain {
+            return;
+        }
+        if let Err(error) = fs::remove_dir_all(&self.path) {
+            eprintln!("cannot remove {}: {error}", self.path.display());
         }
     }
 }

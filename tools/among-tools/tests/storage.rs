@@ -21,6 +21,26 @@ fn temporary_directory_removes_its_contents_but_not_its_peer() -> among_tools::R
     Ok(())
 }
 
+#[test]
+fn failed_fixture_setup_retains_only_explicit_evidence() -> among_tools::Result<()> {
+    let mut created = None;
+    let result = (|| -> among_tools::Result<()> {
+        let root = storage::TemporaryDirectory::fixture("partial-fixture")?;
+        fs::write(root.join("partial"), b"diagnostic")?;
+        created = Some(root.to_path_buf());
+        fs::create_dir(root.join("partial"))?;
+        Ok(())
+    })();
+    assert!(result.is_err());
+    let path = created.ok_or("fixture failed before the injected error")?;
+    if std::env::var_os("AMONG_CHECK_ROOT").is_some_and(|root| !root.is_empty()) {
+        assert_eq!(fs::read(path.join("partial"))?, b"diagnostic");
+    } else {
+        assert!(!path.try_exists()?);
+    }
+    Ok(())
+}
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {

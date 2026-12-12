@@ -122,10 +122,7 @@ fn desktop_contract_runs_in_the_required_native_jobs_on_both_ubuntu_architecture
 #[test]
 fn actual_application_listings_require_the_desktop_case_while_other_binaries_do_not(
 ) -> among_tools::Result<()> {
-    let base = among_tools::storage::private_directory(
-        &among_tools::scratch::fixture_root()?,
-        "desktop-listing-contract",
-    )?;
+    let base = among_tools::storage::TemporaryDirectory::fixture("desktop-listing-contract")?;
     for missing in [false, true] {
         let executable = base.join(if missing { "missing" } else { "present" });
         let mut compiler = std::process::Command::new("rustc");
@@ -172,7 +169,6 @@ fn actual_application_listings_require_the_desktop_case_while_other_binaries_do_
                 .any(|name| name == "ordinary_graphical_case")
         );
     }
-    std::fs::remove_dir_all(base)?;
     Ok(())
 }
 

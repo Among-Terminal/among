@@ -109,9 +109,23 @@ mod tests {
 
     #[test]
     fn two_real_synthetic_consumers_are_identity_scoped_and_withdrawal_keeps_choices() {
-        let root =
-            std::env::temp_dir().join(format!("among-provider-effects-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
+        struct Effects(std::path::PathBuf);
+        impl Drop for Effects {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        use std::os::unix::fs::DirBuilderExt;
+        let path = std::env::temp_dir().join(format!(
+            "among-provider-effects-{}",
+            glib::uuid_string_random()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        let effects = Effects(path);
+        let root = &effects.0;
         let mut host = Host::new().unwrap();
         let source = host.attach(1).unwrap();
         let now = Instant::now();
@@ -160,6 +174,5 @@ mod tests {
         effect(&mut registry, &mut host, &a, "unavailable");
         assert!(!root.join("unavailable").exists());
         assert!(!registry.policy(&b).enabled);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
