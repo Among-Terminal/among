@@ -30,7 +30,7 @@ fn published_native_selection_is_shown_installed_disabled_and_reviewed_without_i
         platform,
         architecture,
         snapshot,
-        binding,
+        inputs,
         revision,
         catalogue,
         ..
@@ -108,6 +108,13 @@ fn published_native_selection_is_shown_installed_disabled_and_reviewed_without_i
     assert!(!root.join("installed.json").exists());
     let (_, clock_version, clock_artifact, _) =
         rows.iter().find(|(id, ..)| id == "clock").unwrap().clone();
+    let clock_entry = &catalogue
+        .plugins
+        .iter()
+        .find(|p| p.id == "clock")
+        .unwrap()
+        .versions[0];
+    let (snapshot, binding) = super::published_lifecycle::package_release(&inputs, clock_entry);
     let clock_asset = snapshot.asset(&clock_artifact.asset).unwrap();
     let clock = selected_row(&view, "clock");
     assert!(button(&clock, "Install").grab_focus());
@@ -131,11 +138,11 @@ fn published_native_selection_is_shown_installed_disabled_and_reviewed_without_i
     assert_eq!(release.repository_id, 1431055733);
     assert_eq!(release.release_id, snapshot.id);
     assert_eq!(release.asset_id, clock_asset.id);
-    assert_eq!(receipt.revision, revision);
+    assert_eq!(receipt.revision, clock_entry.revision);
     assert_eq!(receipt.package_sha256, clock_artifact.sha256);
     let source = release.source.as_ref().unwrap();
     assert_eq!(source.publisher_id, 339567100);
-    assert_eq!(source.catalogue_revision, revision);
+    assert_eq!(source.catalogue_revision, clock_entry.revision);
     assert_eq!(source.catalogue_sha256, catalogue_asset.sha256);
     assert_eq!(*source.release_snapshot, snapshot);
     assert_eq!(source.release_binding, binding);

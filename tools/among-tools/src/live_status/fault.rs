@@ -318,17 +318,19 @@ pub(super) fn inject(host: &Host, profile: &Path, base: &Path) -> Result<()> {
     }
     let inputs = release::profile_inputs(profile)?;
     let catalogue = release::catalogue(profile, &inputs)?;
-    let (_, artifact) = release::select(&catalogue, &crate::platform::discover()?.architecture)?
-        .into_iter()
-        .find(|(version, _)| version["manifest"]["id"] == "system-status")
-        .ok_or("resource artifact absent")?;
+    let (version, artifact) =
+        release::select(&catalogue, &crate::platform::discover()?.architecture)?
+            .into_iter()
+            .find(|(version, _)| version["manifest"]["id"] == "system-status")
+            .ok_or("resource artifact absent")?;
     let member = artifact["members"]
         .as_array()
         .ok_or("resource members absent")?
         .iter()
         .find(|member| member["path"] == entrypoint)
         .ok_or("resource entrypoint lacks public digest")?;
-    if release::observed_asset(&inputs, text(artifact, "asset")?)?["id"] != receipt["asset_id"]
+    if release::observed_asset(release::holder(&inputs, version)?, text(artifact, "asset")?)?["id"]
+        != receipt["asset_id"]
         || artifact["sha256"] != receipt["package_sha256"]
         || member["executable"] != true
         || member["size"] != metadata.len()

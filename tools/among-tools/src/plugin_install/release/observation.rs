@@ -190,16 +190,6 @@ pub fn select<'a>(catalogue: &'a Value, architecture: &str) -> Result<Vec<(&'a V
         let [version] = versions.as_slice() else {
             return Err("release catalogue must declare exactly one version per plugin".into());
         };
-        // The application follows a `release` reference to the earlier
-        // release that holds a carried version's package. These inputs are
-        // prepared from the one observed release only, so the package is not
-        // here; name that instead of failing later on a revision mismatch.
-        if version.get("release").is_some() {
-            return Err(
-                "the catalogue carries a version over from an earlier release; these inputs are prepared from one release and do not follow the reference"
-                    .into(),
-            );
-        }
         if version.get("release_id").is_some()
             || version["manifest"]["id"] != id
             || !hex(text(version, "revision")?, 40)
@@ -320,8 +310,12 @@ pub(super) fn validate(inputs: &Value, catalogue: &Value, architecture: &str) ->
     {
         return Err("prepared input provenance differs from its release observation".into());
     }
-    for (version, selected) in select(catalogue, architecture)? {
-        if version["revision"] != inputs["source_revision"] {
+    let selections = select(catalogue, architecture)?;
+    super::carried::validate(inputs, &selections)?;
+    for (version, selected) in selections {
+        let owner = super::holder(inputs, version)?;
+        let snapshot = &owner["release_snapshot"];
+        if version["revision"] != owner["source_revision"] {
             return Err("catalogue revision differs from the complete tag binding".into());
         }
         for artifact in version["artifacts"].as_array().ok_or("artifacts absent")? {
@@ -343,7 +337,7 @@ pub(super) fn validate(inputs: &Value, catalogue: &Value, architecture: &str) ->
         };
         let observed = asset(snapshot, text(selected, "asset")?)?;
         if record["version"] != version["manifest"]["version"]
-            || record["revision"] != inputs["source_revision"]
+            || record["revision"] != owner["source_revision"]
             || record["release_id"] != snapshot["id"]
             || record["asset_id"] != observed["id"]
             || record["asset"] != observed["name"]

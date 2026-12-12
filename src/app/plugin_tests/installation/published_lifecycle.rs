@@ -639,6 +639,36 @@ pub(in crate::app) fn observed() -> Observed {
     }
 }
 
+pub(super) fn package_release(
+    inputs: &Value,
+    version: &crate::plugin::install::metadata::Version,
+) -> (
+    crate::plugin::inventory::release::ReleaseSnapshot,
+    crate::plugin::inventory::ReleaseBinding,
+) {
+    let owner = match &version.release {
+        None => inputs,
+        Some(reference) => inputs["carried"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| {
+                row["release_snapshot"]["id"] == reference.id
+                    && row["release_snapshot"]["tag"] == reference.tag
+            })
+            .unwrap(),
+    };
+    let snapshot: crate::plugin::inventory::release::ReleaseSnapshot =
+        serde_json::from_value(owner["release_snapshot"].clone()).unwrap();
+    snapshot.validate().unwrap();
+    assert!(version.release.is_none() || !snapshot.is_prerelease());
+    let binding: crate::plugin::inventory::ReleaseBinding =
+        serde_json::from_value(owner["release_binding"].clone()).unwrap();
+    assert_eq!(binding.tag, snapshot.tag);
+    assert_eq!(binding.commit, version.revision);
+    (snapshot, binding)
+}
+
 pub(super) fn run() {
     let Observed {
         inputs_root,
@@ -656,7 +686,6 @@ pub(super) fn run() {
     } else {
         ""
     };
-    let catalogue_asset = snapshot.asset("among-plugins.json").unwrap();
     let root = crate::plugin::inventory::root().unwrap();
     crate::test_isolation::assert_below_check_root(&root);
     assert!(crate::plugin::inventory::read(&root).unwrap().is_empty());
@@ -690,6 +719,9 @@ pub(super) fn run() {
     let mut receipts = Vec::new();
     for plugin in &catalogue.plugins {
         let version = &plugin.versions[0];
+        let (snapshot, binding) = package_release(&inputs, version);
+        let catalogue_asset = snapshot.asset("among-plugins.json").unwrap();
+        let revision = version.revision.as_str();
         let artifact = version.select(&platform).unwrap();
         let expected_input = inputs["plugins"]
             .as_array()
@@ -701,6 +733,7 @@ pub(super) fn run() {
         let observed_asset_id = expected_input["asset_id"].as_u64().unwrap();
         assert_eq!(expected_input["version"], version.manifest.version);
         assert_eq!(expected_input["revision"], revision);
+        assert_eq!(expected_input["release_id"], snapshot.id);
         assert_eq!(expected_input["architecture"], architecture);
         let asset = snapshot.asset(&artifact.asset).unwrap();
         assert_eq!(observed_asset_id, asset.id);

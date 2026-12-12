@@ -92,18 +92,127 @@ fn catalogue_refuses_schema1_embedded_ids_and_missing_other_architecture_binding
 }
 
 #[test]
-fn a_version_carried_from_an_earlier_release_is_refused_with_its_own_reason() -> Result<()> {
-    let fixture = Fixture::new()?;
-    let architecture = text(&fixture.inputs, "architecture")?;
-    let mut catalogue = fixture.catalogue.clone();
-    catalogue["plugins"][0]["versions"][0]["release"] = json!({"id":899,"tag":"v0.1.0"});
-    let Err(error) = validate(&fixture.inputs, &catalogue, architecture) else {
-        return Err("a carried entry passed the release-input check".into());
-    };
-    assert!(
-        error.to_string().contains("carries a version over"),
-        "{error}"
+fn carried_references_must_be_unambiguous_and_leave_an_own_package() -> Result<()> {
+    let snapshot = json!({"id":900,"tag":"v0.2.0","assets":[]});
+    let own = json!({});
+    let carried =
+        json!({"release":{"id":899,"tag":"v0.1.0"},"artifacts":[{"asset":"clock.tar.gz"}]});
+    let rows = [(&own, &own), (&carried, &own), (&carried, &own)];
+    let references = release::carried::references(&snapshot, &rows)?;
+    assert_eq!(
+        references.into_iter().collect::<Vec<_>>(),
+        [(899, "v0.1.0".to_owned())]
     );
+    assert!(release::carried::references(&snapshot, &rows[1..]).is_err());
+    for reference in [
+        json!({"id":900,"tag":"v0.1.1"}),
+        json!({"id":897,"tag":"v0.2.0"}),
+        json!({"id":899,"tag":"v0.1.1"}),
+        json!({"id":898,"tag":"v0.1.0"}),
+        json!({"id":0,"tag":"v0.1.1"}),
+        json!({"id":898,"tag":"v0.1.1","other":true}),
+    ] {
+        let other = json!({"release":reference,"artifacts":[]});
+        assert!(release::carried::references(
+            &snapshot,
+            &[(&own, &own), (&carried, &own), (&other, &own)]
+        )
+        .is_err());
+    }
+    let mut invalid = snapshot.clone();
+    invalid["prerelease"] = json!(true);
+    assert!(release::carried::references(&invalid, &rows).is_err());
+    invalid = snapshot;
+    invalid["assets"] = json!([{"name":"clock.tar.gz"}]);
+    assert!(release::carried::references(&invalid, &rows).is_err());
+    Ok(())
+}
+
+#[test]
+fn mixed_stable_catalogue_reopens_the_original_package_and_source() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    let revision = "b".repeat(40);
+    let source = b"previous stable source";
+    let name = format!("source-{revision}.tar.gz");
+    let digest = storage::sha256(&source[..])?;
+    let receipt = serde_json::to_vec(&json!({"repository_id":REPOSITORY,"revision":revision,
+        "source_archive":name,"source_sha256":digest}))?;
+    fs::write(fixture.root.join("source-899.tar.gz"), source)?;
+    fs::write(fixture.root.join("clock/SOURCE.json"), &receipt)?;
+    let version = &mut fixture.catalogue["plugins"][0]["versions"][0];
+    version["release"] = json!({"id":899,"tag":"v0.1.0"});
+    version["revision"] = json!(revision);
+    for package in version["artifacts"]
+        .as_array_mut()
+        .ok_or("missing fixture packages")?
+    {
+        let member = package["members"]
+            .as_array_mut()
+            .ok_or("missing fixture members")?
+            .iter_mut()
+            .find(|m| m["path"] == "SOURCE.json")
+            .ok_or("missing fixture source receipt")?;
+        member["size"] = json!(receipt.len());
+        member["sha256"] = json!(storage::sha256(receipt.as_slice())?);
+    }
+    let bytes = serde_json::to_vec(&fixture.catalogue)?;
+    fs::write(fixture.root.join("among-plugins.json"), &bytes)?;
+    let inputs = &mut fixture.inputs;
+    let sha = storage::sha256(bytes.as_slice())?;
+    inputs["catalogue_sha256"] = json!(sha);
+    inputs["catalogue_size"] = json!(bytes.len());
+    inputs["plugins"][0]["revision"] = json!(revision);
+    inputs["plugins"][0]["release_id"] = json!(899);
+    let assets = inputs["release_snapshot"]["assets"]
+        .as_array_mut()
+        .ok_or("missing fixture assets")?;
+    let mut earlier = assets
+        .iter()
+        .filter(|a| a["id"] == 100 || a["id"] == 101 || a["id"] == 600)
+        .cloned()
+        .collect::<Vec<_>>();
+    earlier.push(json!({"name":name,"id":501,"size":source.len(),"sha256":digest}));
+    assets.retain(|a| a["id"] != 100 && a["id"] != 101);
+    let current = assets
+        .iter_mut()
+        .find(|a| a["id"] == 600)
+        .ok_or("missing fixture catalogue")?;
+    current["size"] = json!(bytes.len());
+    current["sha256"] = json!(sha);
+    let owner = release::carried::facts(
+        &json!({"id":899,"tag":"v0.1.0","assets":earlier}),
+        &json!({"tag":"v0.1.0","object":revision,"commit":revision}),
+        &json!([["commit", revision]]),
+    )?;
+    inputs["carried"] = json!([owner]);
+    fixture.save()?;
+    assert_eq!(release::verify(&fixture.root)?, fixture.inputs);
+    let architecture = text(&fixture.inputs, "architecture")?;
+    let output = fixture.root.join("export");
+    assert!(release::published::export_catalogue(&fixture.root, &output).is_err());
+    assert!(!output.exists());
+    for mutation in 0..10 {
+        let mut inputs = fixture.inputs.clone();
+        let record = &mut inputs["carried"][0];
+        match mutation {
+            0 => record["release_snapshot"]["prerelease"] = json!(true),
+            1 => record["release_snapshot"]["id"] = json!(901),
+            2 => record["release_binding"]["tag"] = json!("v0.1.1"),
+            3 => record["tag_chain"][0][1] = json!("c".repeat(40)),
+            4 => record["release_snapshot"]["assets"][1]["sha256"] = json!("f".repeat(64)),
+            5 => record["release_snapshot"]["assets"][2]["sha256"] = json!("f".repeat(64)),
+            6 => inputs["candidate"] = json!(true),
+            7 => inputs["published_pin"] = json!({}),
+            8 => inputs["carried"] = json!([]),
+            _ => inputs["plugins"][0]["release_id"] = json!(900),
+        }
+        assert!(
+            validate(&inputs, &fixture.catalogue, architecture).is_err(),
+            "{mutation}"
+        );
+    }
+    fs::write(fixture.root.join("source-899.tar.gz"), b"substitution")?;
+    assert!(release::verify(&fixture.root).is_err());
     Ok(())
 }
 

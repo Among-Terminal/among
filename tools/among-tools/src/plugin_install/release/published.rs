@@ -166,6 +166,7 @@ pub fn prepare(pin_path: &Path, assets: &Path, destination: &Path) -> Result<Pat
         &snapshot,
         storage::parse_json(&catalogue_bytes)?,
         (&binding, &chain),
+        &[],
         |asset, name, _maximum| {
             let bytes = checked_bytes(
                 &assets.join(text(asset, "name")?),
@@ -302,6 +303,9 @@ pub fn verify(root: &Path) -> Result<Value> {
 /// native package archives, with the release's original names and bytes.
 pub fn export_catalogue(inputs: &Path, output: &Path) -> Result<()> {
     let prepared = verify(inputs)?;
+    if prepared.get("carried").is_some() {
+        return Err("local catalogues cannot reference earlier releases".into());
+    }
     fs::DirBuilder::new().mode(0o700).create(output)?;
     let catalogue = catalogue(inputs, &prepared)?;
     let bytes = checked_bytes(
