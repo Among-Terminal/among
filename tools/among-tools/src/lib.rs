@@ -72,7 +72,6 @@ pub mod rpm_payload;
 pub mod scratch;
 pub mod scroll_calibration;
 pub mod sessions;
-pub mod sha3;
 pub mod sidebar_rename;
 pub mod snap_runtime;
 pub mod source_delivery;
@@ -81,7 +80,6 @@ pub mod split_directory;
 pub mod stable_build;
 pub mod stable_source;
 pub mod storage;
-pub mod store_credentials;
 pub mod terminal_colours;
 #[cfg(test)]
 #[path = "../tests/support/executable.rs"]

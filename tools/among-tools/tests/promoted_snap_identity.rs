@@ -100,6 +100,19 @@ fn each_architecture_is_accepted_only_for_its_own_packaged_metadata() -> Result<
             continue;
         }
         let snap = snap.ok_or("unreachable after report_skip")?;
+        if let Ok(tag) = std::env::var("AMONG_SNAP_TAG") {
+            let version = tag.strip_prefix('v').ok_or("missing release tag prefix")?;
+            let metadata = snap_runtime::snap_metadata(&snap)?;
+            assert_eq!(metadata["version"], version);
+            assert_eq!(
+                metadata["grade"],
+                if version.contains("-rc.") {
+                    "devel"
+                } else {
+                    "stable"
+                }
+            );
+        }
         let devel = nightly(&packaged_version(&snap)?);
         promotion::check_snap_identity(&snap, &devel, architecture)?;
         // The real artifact, offered as the other architecture, must be
@@ -113,20 +126,17 @@ fn each_architecture_is_accepted_only_for_its_own_packaged_metadata() -> Result<
 }
 
 #[test]
-fn a_devel_candidate_cannot_satisfy_a_stable_promotion() -> Result<()> {
+fn only_stable_grade_can_satisfy_a_stable_promotion() -> Result<()> {
     let snap = artifact("amd64")?;
     if report_skip("amd64", &snap) {
         return Ok(());
     }
     let snap = snap.ok_or("unreachable after report_skip")?;
     let version = packaged_version(&snap)?;
-    // The candidate CI builds is a devel build. The stable promotion must fail,
-    // and the same artifact under a nightly record must pass; that second
-    // assertion is the control proving the failure is about the grade alone
-    // rather than about name/version/architecture not matching.
-    assert!(
-        promotion::check_snap_identity(&snap, &stable(&version), "amd64").is_err(),
-        "a devel artifact satisfied a stable promotion"
+    let grade = snap_runtime::snap_metadata(&snap)?;
+    assert_eq!(
+        promotion::check_snap_identity(&snap, &stable(&version), "amd64").is_ok(),
+        grade["grade"] == "stable"
     );
     promotion::check_snap_identity(&snap, &nightly(&version), "amd64")?;
     Ok(())

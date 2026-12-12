@@ -34,6 +34,32 @@ fn actual_workflow_satisfies_the_release_draft_policy() -> Result<()> {
 }
 
 #[test]
+fn only_stable_and_candidate_tags_reach_package_jobs() -> Result<()> {
+    let workflow = actual()?;
+    let script = workflow["jobs"]["verify-ref"]["steps"][1]["run"]
+        .as_str()
+        .ok_or("missing release ref check")?;
+    for (reference, accepted) in [
+        ("refs/tags/v1.2.3", true),
+        ("refs/tags/v1.2.3-rc.12", true),
+        ("refs/tags/v1.2.3-rc.0", false),
+        ("refs/tags/v1.2.3-rc.1.extra", false),
+        ("refs/tags/v1.2.3-beta.1", false),
+        ("refs/tags/vtest", false),
+        ("refs/heads/v1.2.3", false),
+    ] {
+        let output = Command::new("bash")
+            .args(["-c", script])
+            .env_clear()
+            .env("GITHUB_EVENT_NAME", "push")
+            .env("GITHUB_REF", reference)
+            .output()?;
+        assert_eq!(output.status.success(), accepted, "{reference}");
+    }
+    Ok(())
+}
+
+#[test]
 fn policy_refuses_publication_scope_order_and_input_drift() -> Result<()> {
     let valid = actual()?;
     type Mutation = fn(&mut Value) -> Result<()>;

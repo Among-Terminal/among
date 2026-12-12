@@ -2,8 +2,8 @@
 //!
 //! The endpoint adapters are separate types so the ordering, refusal and
 //! retry behaviour can be exercised against local fakes with no credentials,
-//! no network and no publication. The concrete GitHub and Snap Store adapters
-//! live in `promotion_destinations`; this module never performs I/O itself.
+//! no network and no publication. Only GitHub has a concrete adapter in
+//! `promotion_destinations`. The Store destination has no live implementation.
 
 use crate::{release_policy, storage, Result};
 use serde_json::{json, Value};

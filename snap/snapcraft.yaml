@@ -1,4 +1,4 @@
-# Local candidate only: Store name/classic approval and payload gates are pending.
+# Local and RC builds use devel. Verified stable tags use the stable overlay.
 name: among
 base: core24
 adopt-info: among
@@ -86,7 +86,7 @@ parts:
       # Keep headless build helpers outside the staged user-facing payload.
       CARGO_TARGET_DIR="$CRAFT_PART_BUILD/among-tools-target" cargo build --locked --release --manifest-path tools/among-tools/Cargo.toml --bin among-tools
       version="$("$CRAFT_PART_BUILD/among-tools-target/release/among-tools" package-version .)"
-      craftctl set version="$version"
+      craftctl set version="${AMONG_BUILD_VERSION:-$version}"
       install -Dm644 data/com.github.among-terminal.desktop "$CRAFT_PART_INSTALL/usr/share/applications/com.github.among-terminal.desktop"
       sed -i 's|^Icon=com.github.among-terminal$|Icon=usr/share/icons/hicolor/scalable/apps/com.github.among-terminal.svg|' "$CRAFT_PART_INSTALL/usr/share/applications/com.github.among-terminal.desktop"
       install -Dm644 data/com.github.among-terminal.metainfo.xml "$CRAFT_PART_INSTALL/usr/share/metainfo/com.github.among-terminal.metainfo.xml"

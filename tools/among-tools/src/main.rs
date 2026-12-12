@@ -1,8 +1,5 @@
 use among_tools::{display, ignored_tests, platform, preferences, resources, Result};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
 const HELP: &str = "among-tools — independent headless project tooling
 
@@ -104,7 +101,6 @@ Usage:
   among-tools check-apt-provenance <metadata> <native-inventory.json> <sources>
   among-tools collect-apt-provenance <new-output>
   among-tools check-promotion-admission <record.json> <gates.json> <artifact-directory> [--approved]
-  among-tools release-promotion <record.json> <gates.json> <artifact-directory> <owner/name> <source-root> [--lock=<path>]
   among-tools check-rpm-spec <source-root>
   among-tools prepare-rpm-release <source-root> <output.spec>
   among-tools stage-appimage <source-root> <binaries-directory> <launcher> <architecture> <new-AppDir>
@@ -326,65 +322,6 @@ fn run(args: &[String]) -> Result<std::process::ExitCode> {
                     Path::new(assets),
                     approved
                 )?)?
-            );
-        }
-        [command, record, gates, assets, repository, source_root, rest @ ..]
-            if command == "release-promotion" =>
-        {
-            let lock = match rest {
-                [] => among_tools::scratch::root()?.join("among-publication.lock"),
-                [flag] if flag.starts_with("--lock=") => PathBuf::from(&flag[7..]),
-                _ => return Err("release-promotion takes only --lock=<path>".into()),
-            };
-            // Approval is an environment fact, not an argument: an argument can
-            // be added by anyone editing the command, while a protected
-            // variable is set where the protected job is configured. It is
-            // checked first so an unapproved run is refused before it reads a
-            // record, a gate or an artifact, and names its own cause.
-            let approved = std::env::var("AMONG_PROTECTED_APPROVAL").as_deref() == Ok("yes");
-            if !approved {
-                return Err("protected publication approval is required".into());
-            }
-            let record = among_tools::storage::parse_json(&std::fs::read(record)?)?;
-            let gates = among_tools::storage::parse_json(&std::fs::read(gates)?)?;
-            let directory = Path::new(assets);
-            let mut supplied = BTreeMap::new();
-            for name in record["assets"]
-                .as_object()
-                .ok_or("promotion record has no assets")?
-                .keys()
-            {
-                supplied.insert(name.clone(), directory.join(name));
-            }
-            let source_root = PathBuf::from(source_root);
-            among_tools::promotion_publication::preflight(
-                &record,
-                &gates,
-                &supplied,
-                approved,
-                &source_root,
-            )?;
-            let workdir = match lock.parent() {
-                Some(parent) => parent.to_path_buf(),
-                None => among_tools::scratch::root()?,
-            };
-            let workdir = workdir.as_path();
-            std::fs::create_dir_all(workdir)?;
-            let mut destinations =
-                among_tools::promotion_publication::Publication::new(repository, workdir)?;
-            println!(
-                "{}",
-                among_tools::promotion::promote(
-                    &record,
-                    &gates,
-                    &supplied,
-                    &mut destinations,
-                    approved,
-                    workdir,
-                    lock.file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("lock"),
-                )?
             );
         }
         [command, action, directory] if command == "media" && action == "verify" => {

@@ -1,22 +1,7 @@
-//! The real GitHub and Store adapters, driven against fake external commands.
-//!
-//! These are process-level fakes: `gh`, `snapcraft` and `curl` are real
-//! executable files that the adapter actually spawns. Nothing is mocked inside
-//! the process, so the argument vectors, the environment and the exit codes
-//! under test are the ones a release job would produce.
-//!
-//! Fakes of the `Destinations` trait alone cannot catch a wrong argument, a
-//! missing credential or a swallowed error; these tests can. They cover the
-//! adapters' read paths and their write paths: GitHub prepare, publish and
-//! roll, and the Store upload and release behind `ensure`, including retries
-//! that must write nothing and failures part-way through.
+//! Drive GitHub reads, writes and retry handling through a local gh executable.
 
 use among_tools::{
-    promotion::Destinations,
-    promotion_destinations::{GitHubRelease, SnapStore},
-    storage,
-    store_credentials::base64_urlsafe_encode,
-    Result,
+    promotion::Destinations, promotion_destinations::GitHubRelease, storage, Result,
 };
 use serde_json::{json, Value};
 use std::{
@@ -60,7 +45,7 @@ impl Drop for Fixture {
     }
 }
 
-/// A directory holding fake `gh`/`snapcraft`/`curl` plus the log they append to.
+/// A directory holding the test gh executable and its log.
 ///
 /// Each fake appends its own argv and the presence of each credential to a
 /// log, then emits a canned response. That is enough to assert what a real
@@ -120,42 +105,6 @@ case "$*" in
   *) printf '{}' ;;
 esac
 "#;
-
-const SNAPCRAFT: &str = r#"#!/bin/sh
-log="$(dirname "$0")/../gh.out"
-for arg in "$@"; do printf 'snapcraft %s\n' "$arg" >> "$log"; done
-[ -n "${SNAPCRAFT_STORE_CREDENTIALS:-}" ] && printf 'snapcraft AUTH=%s\n' "$SNAPCRAFT_STORE_CREDENTIALS" >> "$log"
-printf 'uploaded\n'
-"#;
-
-const CURL: &str = r#"#!/bin/sh
-log="$(dirname "$0")/../gh.out"
-for arg in "$@"; do printf 'curl %s\n' "$arg" >> "$log"; done
-cat "$(dirname "$0")/../channel-map.json"
-"#;
-
-/// What `snapcraft export-login` writes and the release job puts in
-/// `SNAPCRAFT_STORE_CREDENTIALS`: base64 of an Ubuntu One credential document
-/// holding a root and a discharge macaroon, here minimal version 1 macaroons
-/// with synthetic signatures.
-fn exported_login() -> String {
-    let macaroon = |identifier: &str, signature: u8| {
-        let mut bytes = Vec::new();
-        for (key, value) in [
-            (&b"location"[..], &b"login.ubuntu.com"[..]),
-            (b"identifier", identifier.as_bytes()),
-            (b"signature", &[signature; 32]),
-        ] {
-            let body = [key, b" ", value, b"\n"].concat();
-            bytes.extend(format!("{:04x}", body.len() + 4).into_bytes());
-            bytes.extend(body);
-        }
-        base64_urlsafe_encode(&bytes)
-    };
-    let document =
-        json!({"t":"u1-macaroon","v":{"r":macaroon("root",1),"d":macaroon("discharge",2)}});
-    base64_urlsafe_encode(document.to_string().as_bytes())
-}
 
 fn install(root: &Path, name: &str, body: &str) -> Result<()> {
     let path = root.join("bin").join(name);
@@ -263,91 +212,6 @@ fn a_rolling_release_body_is_not_read_as_a_success_marker() -> Result<()> {
 /// A Store read must be authenticated with the Store credential. An
 /// unauthenticated read reports whatever the endpoint returns publicly, which
 /// is not evidence about a revision about to take a channel.
-/// A Store read must actually happen, carrying the Store credential and no
-/// GitHub token.
-///
-/// An earlier version of this test only constructed the adapter and asserted
-/// that nothing had been logged, so it would have passed even if every Store
-/// call were unauthenticated. It now drives a real read.
-#[test]
-fn a_store_read_carries_the_store_credential_and_not_a_github_token() -> Result<()> {
-    let fixture = fixture()?;
-    install(&fixture.0, "snapcraft", SNAPCRAFT)?;
-    // The curl fake logs whether an Authorization header was supplied and
-    // whether a GitHub token leaked into the same call.
-    install(
-        &fixture.0,
-        "curl",
-        r#"#!/bin/sh
-log="$(dirname "$0")/../gh.out"
-for arg in "$@"; do
-  printf 'curl %s\n' "$arg" >> "$log"
-  case "$arg" in *--header@*) printf 'curl AUTHORIZED\n' >> "$log" ;; esac
-  case "$arg" in *GH_TOKEN*) printf 'curl LEAKED_GITHUB\n' >> "$log" ;; esac
-done
-[ -n "${GH_TOKEN:-}" ] && printf 'curl HAS_GITHUB_TOKEN\n' >> "$log"
-header="$(dirname "$0")/../store-authorization.header"
-[ -f "$header" ] && printf 'curl HEADER_FILE_PRESENT\n' >> "$log" && cp "$header" "$(dirname "$0")/../header.seen"
-cat "$(dirname "$0")/../channel-map.json"
-"#,
-    )?;
-    let credentials = exported_login();
-    fs::write(
-        fixture.0.join("channel-map.json"),
-        json!({
-            "revisions": [{"version":"0.1.13","architectures":["amd64"],"revision":41,"sha3-384":"deadbeef"}],
-            "channel-map": [{"channel":"latest/stable","architecture":"amd64","revision":41}]
-        })
-        .to_string(),
-    )?;
-
-    // A GitHub token is deliberately absent: the Store must not need one.
-    unsafe { std::env::remove_var("GH_TOKEN") };
-    unsafe { std::env::set_var("SNAPCRAFT_STORE_CREDENTIALS", &credentials) };
-    let built = SnapStore::new(&fixture.0)?.using_programs(
-        &fixture.0.join("bin/curl"),
-        &fixture.0.join("bin/snapcraft"),
-    );
-    // The macaroon must not be in the child's argv.
-    let observed = built.metadata();
-    unsafe { std::env::remove_var("SNAPCRAFT_STORE_CREDENTIALS") };
-    observed?;
-
-    let log = log_of(&fixture.0)?;
-    assert!(
-        log.contains("curl AUTHORIZED"),
-        "the Store read was not authenticated: {log}"
-    );
-    assert!(
-        !log.contains("curl HAS_GITHUB_TOKEN"),
-        "the Store call was given a GitHub token: {log}"
-    );
-    assert!(
-        !log.contains(&credentials) && !log.contains("Macaroon"),
-        "the credential appeared in the child's arguments: {log}"
-    );
-    // curl received exactly the header the documented Store API expects:
-    // the exported root and the discharge bound to it.
-    assert_eq!(
-        fs::read_to_string(fixture.0.join("header.seen"))?,
-        format!(
-            "Authorization: {}\n",
-            among_tools::store_credentials::authorization(&credentials)?
-        )
-    );
-    // The header file must exist while curl reads it and be gone afterwards:
-    // a credential left in the work directory outlives the publication run.
-    assert!(
-        log.contains("curl HEADER_FILE_PRESENT"),
-        "curl ran without the private header file: {log}"
-    );
-    assert!(
-        !fixture.0.join("store-authorization.header").exists(),
-        "the Store credential file was left behind after the request"
-    );
-    Ok(())
-}
-
 /// A failure that is NOT a 404 must never read as "no release exists".
 ///
 /// This is the difference between "this release is absent" and "this could not
@@ -429,41 +293,6 @@ esac
     Ok(())
 }
 
-/// The unsupported-architecture refusal must happen before any upload, so a
-/// typo cannot push a revision to the Store under a wrong architecture.
-#[test]
-fn an_unsupported_architecture_never_reaches_the_store_command() -> Result<()> {
-    let fixture = fixture()?;
-    install(&fixture.0, "curl", CURL)?;
-    install(&fixture.0, "snapcraft", SNAPCRAFT)?;
-    let credentials = exported_login();
-    fs::write(
-        fixture.0.join("channel-map.json"),
-        json!({"revisions": [], "channel-map": []}).to_string(),
-    )?;
-    unsafe { std::env::set_var("SNAPCRAFT_STORE_CREDENTIALS", &credentials) };
-    let built = SnapStore::new(&fixture.0);
-    unsafe { std::env::remove_var("SNAPCRAFT_STORE_CREDENTIALS") };
-    let mut store = built?.using_programs(
-        &fixture.0.join("bin/curl"),
-        &fixture.0.join("bin/snapcraft"),
-    );
-
-    let snap = fixture.0.join("among.snap");
-    fs::write(&snap, b"synthetic snap bytes")?;
-    let refusal = store
-        .ensure(&snap, "0.1.13", "latest/stable", "riscv64")
-        .err()
-        .ok_or("an unsupported architecture was accepted")?
-        .to_string();
-    assert!(refusal.contains("architecture"), "{refusal}");
-    assert!(
-        !log_of(&fixture.0)?.contains("snapcraft upload"),
-        "an upload ran despite the architecture refusal"
-    );
-    Ok(())
-}
-
 /// A `gh` stand-in for a repository where the release and its tag do not
 /// exist yet. `release create` records the draft release from the notes file
 /// the adapter wrote; the tag stays absent, as it does for a draft until the
@@ -541,202 +370,6 @@ fn a_stable_release_without_its_tag_is_refused_before_upload() -> Result<()> {
         Err("remote immutable release tag/source conflict".to_string())
     );
     assert!(!log_of(&fixture.0)?.contains("gh upload"));
-    Ok(())
-}
-
-/// Store stand-ins with state. `curl` serves `store.json`; `snapcraft upload`
-/// replaces it with `after-upload.json` and `snapcraft release` with
-/// `after-release.json`, so each test decides what the Store shows after
-/// each write and every call is logged.
-const STATEFUL_CURL: &str = r#"#!/bin/sh
-root="$(dirname "$0")/.."
-printf 'curl read\n' >> "$root/gh.out"
-cat "$root/store.json"
-"#;
-const STATEFUL_SNAPCRAFT: &str = r#"#!/bin/sh
-root="$(dirname "$0")/.."
-printf 'snapcraft %s\n' "$*" >> "$root/gh.out"
-case "$1" in
-  upload) cp "$root/after-upload.json" "$root/store.json" ;;
-  release) cp "$root/after-release.json" "$root/store.json" ;;
-esac
-"#;
-
-struct Store {
-    fixture: Fixture,
-    snap: PathBuf,
-    digest: String,
-}
-
-impl Store {
-    fn new() -> Result<Self> {
-        let fixture = fixture()?;
-        install(&fixture.0, "curl", STATEFUL_CURL)?;
-        install(&fixture.0, "snapcraft", STATEFUL_SNAPCRAFT)?;
-        let snap = fixture.0.join("among.snap");
-        fs::write(&snap, b"synthetic snap bytes")?;
-        let digest = among_tools::sha3::hex(fs::File::open(&snap)?)?;
-        Ok(Self {
-            fixture,
-            snap,
-            digest,
-        })
-    }
-
-    fn state(&self, name: &str, revisions: Value, channels: Value) -> Result<()> {
-        fs::write(
-            self.fixture.0.join(name),
-            json!({"revisions": revisions, "channel-map": channels}).to_string(),
-        )?;
-        Ok(())
-    }
-
-    fn revision(&self, number: u64, architecture: &str, digest: &str) -> Value {
-        json!({"revision": number, "version": "0.1.13", "architectures": [architecture], "sha3-384": digest})
-    }
-
-    fn ensure(&self, architecture: &str) -> Result<String> {
-        // Every Store command reads the credential from the environment, so it
-        // stays set for the whole operation; the fixture restores it on drop.
-        unsafe { std::env::set_var("SNAPCRAFT_STORE_CREDENTIALS", exported_login()) };
-        let outcome = SnapStore::new(&self.fixture.0).and_then(|store| {
-            store
-                .using_programs(
-                    &self.fixture.0.join("bin/curl"),
-                    &self.fixture.0.join("bin/snapcraft"),
-                )
-                .ensure(&self.snap, "0.1.13", "latest/stable", architecture)
-        });
-        unsafe { std::env::remove_var("SNAPCRAFT_STORE_CREDENTIALS") };
-        let log = log_of(&self.fixture.0)?;
-        outcome
-            .map(|()| log.clone())
-            .map_err(|error| format!("{error}; calls: {log}").into())
-    }
-
-    fn calls(&self) -> Result<String> {
-        log_of(&self.fixture.0)
-    }
-}
-
-fn channel(revision: u64, architecture: &str) -> Value {
-    json!([{"channel": "latest/stable", "architecture": architecture, "revision": revision}])
-}
-
-/// A revision with these exact bytes already serving the channel is the end
-/// state; a retry must neither upload a duplicate nor release again.
-#[test]
-fn an_already_released_matching_revision_is_reconciled_without_any_write() -> Result<()> {
-    let store = Store::new()?;
-    let revisions = json!([store.revision(41, "amd64", &store.digest)]);
-    store.state("store.json", revisions, channel(41, "amd64"))?;
-    let calls = store.ensure("amd64")?;
-    assert!(!calls.contains("snapcraft"), "{calls}");
-    Ok(())
-}
-
-/// The upload of an earlier attempt already landed: release that revision
-/// rather than upload the same bytes again.
-#[test]
-fn an_uploaded_but_unreleased_revision_is_released_without_reupload() -> Result<()> {
-    let store = Store::new()?;
-    let revisions = json!([store.revision(41, "amd64", &store.digest)]);
-    store.state("store.json", revisions.clone(), json!([]))?;
-    store.state("after-release.json", revisions, channel(41, "amd64"))?;
-    let calls = store.ensure("amd64")?;
-    assert!(!calls.contains("snapcraft upload"), "{calls}");
-    assert!(
-        calls.contains("snapcraft release among 41 latest/stable"),
-        "{calls}"
-    );
-    Ok(())
-}
-
-/// With nothing in the Store, upload, read the new revision's digest and only
-/// then release exactly that revision.
-#[test]
-fn a_new_upload_is_released_only_after_its_digest_is_confirmed() -> Result<()> {
-    let store = Store::new()?;
-    store.state("store.json", json!([]), json!([]))?;
-    let uploaded = json!([store.revision(42, "amd64", &store.digest)]);
-    store.state("after-upload.json", uploaded.clone(), json!([]))?;
-    store.state("after-release.json", uploaded, channel(42, "amd64"))?;
-    let calls = store.ensure("amd64")?;
-    let upload = calls.find("snapcraft upload").ok_or("no upload")?;
-    let release = calls
-        .find("snapcraft release among 42 latest/stable")
-        .ok_or("no release")?;
-    assert!(upload < release, "{calls}");
-    Ok(())
-}
-
-/// A revision of this version and architecture with other bytes means the
-/// Store holds something this run did not check: no channel may change.
-#[test]
-fn a_conflicting_store_digest_never_reaches_a_release() -> Result<()> {
-    let store = Store::new()?;
-    let revisions = json!([store.revision(41, "amd64", &"0".repeat(96))]);
-    store.state("store.json", revisions, json!([]))?;
-    let refusal = store
-        .ensure("amd64")
-        .err()
-        .ok_or("a conflicting digest was accepted")?
-        .to_string();
-    assert!(refusal.contains("conflicting"), "{refusal}");
-    assert!(!store.calls()?.contains("snapcraft"));
-    Ok(())
-}
-
-/// An upload whose digest does not come back as the uploaded bytes' digest
-/// is not released either.
-#[test]
-fn an_upload_with_an_unconfirmed_digest_is_not_released() -> Result<()> {
-    let store = Store::new()?;
-    store.state("store.json", json!([]), json!([]))?;
-    store.state(
-        "after-upload.json",
-        json!([{"revision": 42, "version": "0.1.13", "architectures": ["amd64"]}]),
-        json!([]),
-    )?;
-    assert!(store.ensure("amd64").is_err());
-    let calls = store.calls()?;
-    assert!(calls.contains("snapcraft upload") && !calls.contains("snapcraft release"));
-    Ok(())
-}
-
-/// The arm64 channel must get an arm64 revision even when an amd64 revision
-/// of the same version carries the same digest.
-#[test]
-fn arm64_never_reuses_an_amd64_revision() -> Result<()> {
-    let store = Store::new()?;
-    let amd64 = store.revision(41, "amd64", &store.digest);
-    store.state("store.json", json!([amd64]), channel(41, "amd64"))?;
-    let both = json!([amd64, store.revision(43, "arm64", &store.digest)]);
-    store.state("after-upload.json", both.clone(), channel(41, "amd64"))?;
-    store.state("after-release.json", both, channel(43, "arm64"))?;
-    let calls = store.ensure("arm64")?;
-    assert!(calls.contains("snapcraft upload"), "{calls}");
-    assert!(
-        calls.contains("snapcraft release among 43 latest/stable"),
-        "{calls}"
-    );
-    Ok(())
-}
-
-/// A release command that exits successfully is not evidence: the channel
-/// map must show the revision afterwards.
-#[test]
-fn a_release_the_channel_map_does_not_show_is_a_failure() -> Result<()> {
-    let store = Store::new()?;
-    let revisions = json!([store.revision(41, "amd64", &store.digest)]);
-    store.state("store.json", revisions.clone(), json!([]))?;
-    store.state("after-release.json", revisions, json!([]))?;
-    let refusal = store
-        .ensure("amd64")
-        .err()
-        .ok_or("an unobserved release was accepted")?
-        .to_string();
-    assert!(refusal.contains("not observed"), "{refusal}");
     Ok(())
 }
 

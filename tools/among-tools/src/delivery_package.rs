@@ -122,15 +122,18 @@ pub fn write_bundle(inputs: &Inputs<'_>, output: &Path, trust: &Value) -> Result
             inputs.instructions.to_path_buf(),
         ),
     ]);
-    // builder-python.txt records the external Snapcraft environment, not a
-    // project interpreter requirement. Preserve original provenance unchanged.
-    for name in [
-        "Dockerfile",
-        "runner.sh",
-        "builder-python.txt",
-        "builder-packages.txt",
-        "source-snapshot.json",
-    ] {
+    // The hosted builder runs Snapcraft directly. Older local builders
+    // supplied a container recipe and a separate runner instead.
+    let recipe = if inputs.builder.join("snap-build.yml").try_exists()? {
+        &["snap-build.yml", "build-snaps.txt"][..]
+    } else {
+        &["Dockerfile", "runner.sh", "builder-python.txt"][..]
+    };
+    for name in recipe
+        .iter()
+        .copied()
+        .chain(["builder-packages.txt", "source-snapshot.json"])
+    {
         files.insert(
             format!("build-environment/{name}"),
             native_sources::regular(inputs.builder, name)?,

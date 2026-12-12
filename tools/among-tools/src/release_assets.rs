@@ -25,8 +25,8 @@ pub const RPM_TARGETS: [&str; 2] = ["fedora43", "fedora44"];
 /// is the one attached.
 pub const SRPM_ARCHITECTURE: &str = "amd64";
 /// Four DEB, four binary archives, four RPM, two SRPM, two AppImages and the
-/// two AppImage source archives; `SHA256SUMS` is written next to them.
-pub const FILE_COUNT: usize = 18;
+/// two AppImage source archives, plus a Snap, sources and association per arch.
+pub const FILE_COUNT: usize = 24;
 
 /// Exact names of the workflow artifacts the assembly reads. Name patterns are
 /// not used because `deb-*` would also match runtime evidence and failure logs.
@@ -41,6 +41,7 @@ pub fn input_artifacts() -> BTreeSet<String> {
         }
         names.insert(format!("appimage-{architecture}"));
         names.insert(format!("appimage-sources-{architecture}"));
+        names.insert(format!("snap-release-{architecture}"));
     }
     for target in RPM_TARGETS {
         names.insert(format!("rpm-checked-{target}-{SRPM_ARCHITECTURE}"));
@@ -60,6 +61,15 @@ pub fn package_asset(target: &str, architecture: &str, extension: &str) -> Strin
 
 pub fn srpm_asset(target: &str) -> String {
     format!("{PREFIX}-{target}.src.rpm")
+}
+
+pub fn snap_names(architecture: &str) -> [String; 3] {
+    let prefix = format!("{PREFIX}-{architecture}");
+    [
+        format!("{prefix}.snap"),
+        format!("{prefix}-snap-sources.tar"),
+        format!("{prefix}-snap-association.json"),
+    ]
 }
 
 pub fn appimage_asset(architecture: &str) -> String {
@@ -84,6 +94,7 @@ pub fn attached_names() -> BTreeSet<String> {
         }
         names.insert(appimage_asset(architecture));
         names.insert(source_archive_name(architecture));
+        names.extend(snap_names(architecture));
     }
     for target in RPM_TARGETS {
         names.insert(srpm_asset(target));
@@ -557,6 +568,33 @@ fn write_bundle(bundle: &SourceBundle, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+fn snaps(inputs: &Path, tag: &str, commit: &str) -> Result<Vec<Selected>> {
+    let mut files = Vec::new();
+    for arch in ARCHITECTURES {
+        let directory = storage::safe_path(inputs, Path::new(&format!("snap-release-{arch}")))?;
+        let build = record(&directory)?;
+        require_identity(&build, &directory, tag, commit, "core24", arch)?;
+        let sums = checked_sums(&directory)?;
+        let names = snap_names(arch);
+        if sums.len() != names.len() {
+            return Err("unexpected Snap checksum inventory".into());
+        }
+        for (name, suffix) in names.iter().zip([".snap", ".tar", "-association.json"]) {
+            only(&directory, suffix, name)?;
+            files.push(select(
+                &directory,
+                name,
+                name.clone(),
+                &build["files"][name],
+                Some(&sums),
+            )?);
+        }
+        let [snap, sources, association] = names.map(|name| directory.join(name));
+        crate::source_delivery::check(&association, &sources, &snap)?;
+    }
+    Ok(files)
+}
+
 /// Verifies the inputs, then writes the release files and `SHA256SUMS` into
 /// `output`, which must not exist yet. Returns the asset names in order.
 pub fn stage(inputs: &Path, tag: &str, commit: &str, output: &Path) -> Result<Vec<String>> {
@@ -573,6 +611,7 @@ pub fn stage(inputs: &Path, tag: &str, commit: &str, output: &Path) -> Result<Ve
     }
     let mut selected = debian(inputs, tag, commit)?;
     selected.extend(fedora(inputs, tag, commit)?);
+    selected.extend(snaps(inputs, tag, commit)?);
     let (images, bundles) = appimages(inputs, tag)?;
     selected.extend(images);
     let mut names = BTreeSet::new();
