@@ -6,7 +6,7 @@ use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 #[path = "support/notification_command.rs"]
 mod support;
@@ -131,24 +131,9 @@ fn start(
 
 #[test]
 fn real_commands_enforce_data_policy_limits_cancellation_and_reaping() {
-    let parent = std::env::var_os("AMONG_COMMAND_TEST_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/notification-command-tests")
-        });
-    fs::create_dir_all(&parent).unwrap();
-    let root = directory(
-        &parent,
-        &format!(
-            "run-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ),
-    );
-    println!("command evidence: {}", root.display());
+    let archive = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/notification-command-tests");
+    let evidence = support::Evidence::new("run", Some(archive));
+    let root = evidence.root.clone();
     let fixture = support::compile_fixture(&root);
     let cwd = directory(&root, "owned-cwd");
     let mut runtime = new_runtime(&cwd);

@@ -50,9 +50,7 @@ pub(super) fn fixture_executable() -> PathBuf {
 
 impl Scratch {
     pub fn new(name: &str) -> Self {
-        let base = std::env::var_os("AMONG_CHECK_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
+        let base = crate::plugin::fixture_evidence().unwrap_or_else(std::env::temp_dir);
         let root = base.join(format!("among-hostile-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();

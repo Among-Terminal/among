@@ -179,7 +179,7 @@ fn dates_are_civil_utc() {
 }
 
 /// A repository tagged v0.1.1 with version files at 0.1.1, on a working branch.
-fn at_first_release() -> Result<std::path::PathBuf> {
+fn at_first_release() -> Result<among_tools::storage::TemporaryDirectory> {
     let root = repository("0.1.1", "0.1.1")?;
     git(&root, &["checkout", "-q", "-b", "work"])?;
     Ok(root)

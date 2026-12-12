@@ -1154,9 +1154,8 @@ mod tests {
     #[test]
     fn pinned_shebang_execution_keeps_the_admitted_inode_after_a_path_is_replaced() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir()
-            .join("opencode")
-            .join(format!("among-pinned-{}", glib::uuid_string_random()));
+        let root =
+            std::env::temp_dir().join(format!("among-pinned-{}", glib::uuid_string_random()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
         let path = root.join("plugin");

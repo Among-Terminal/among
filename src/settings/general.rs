@@ -103,10 +103,8 @@ mod tests {
 
     #[test]
     fn legacy_owner_controlled_directory_does_not_make_general_session_only() {
-        let root = std::env::temp_dir().join(format!(
-            "among-general-legacy-directory-{}",
-            std::process::id()
-        ));
+        let temp = crate::settings::tests::Temp::new();
+        let root = temp.0.join("legacy");
         std::fs::DirBuilder::new()
             .mode(0o755)
             .create(&root)
@@ -143,8 +141,8 @@ mod tests {
 
     #[test]
     fn inert_defaults_unknown_preservation_restart_and_failed_write_retry() {
-        let path =
-            std::env::temp_dir().join(format!("among-general-storage-test-{}", std::process::id()));
+        let temp = crate::settings::tests::Temp::new();
+        let path = temp.0.join("storage");
         let mut storage = PreferencesStorage::new(Some(path.clone()));
         assert_eq!(
             Preferences::parse(&storage.load(Document::General).unwrap()).unwrap(),
@@ -214,8 +212,8 @@ mod tests {
 
     #[test]
     fn future_duplicate_unsafe_and_uncertain_documents_are_not_silently_repaired() {
-        let root =
-            std::env::temp_dir().join(format!("among-general-invalid-test-{}", std::process::id()));
+        let temp = crate::settings::tests::Temp::new();
+        let root = temp.0.join("invalid");
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(&root)

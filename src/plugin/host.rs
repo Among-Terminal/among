@@ -143,7 +143,7 @@ pub struct PluginHost {
     test_registered: BTreeSet<String>,
     /// Package directories created by test-only managed registrations.
     #[cfg(test)]
-    fixture_roots: Vec<fixtures::FixtureRoot>,
+    fixture_roots: Vec<super::FixtureRoot>,
     /// Answers collected during the last [`PluginHost::poll`], for the host to
     /// turn into slot content.
     results: Vec<PluginResult>,

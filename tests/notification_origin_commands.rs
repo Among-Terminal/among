@@ -11,7 +11,7 @@ use std::{
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     rc::Rc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 #[path = "support/notification_command.rs"]
@@ -142,22 +142,8 @@ impl Case {
 
 #[test]
 fn real_managed_commands_require_owned_authority_and_revoke_without_gui_polling() {
-    let parent = std::env::var_os("AMONG_COMMAND_TEST_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("among-notification-origin-commands"));
-    fs::create_dir_all(&parent).unwrap();
-    let root = directory(
-        &parent,
-        &format!(
-            "origin-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ),
-    );
-    println!("origin command evidence: {}", root.display());
+    let evidence = support::Evidence::new("origin", None);
+    let root = evidence.root.clone();
     let fixture = support::compile_fixture(&root);
     for targeted in [false, true] {
         let output = directory(&root, if targeted { "pane" } else { "targetless" });

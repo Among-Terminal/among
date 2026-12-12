@@ -22,12 +22,11 @@ fn release_spec_uses_real_rc_ordering_and_refuses_manifest_mismatch() -> Result<
         ),
     )?;
     assert!(rpm::release_spec(&root, "v0.1.0").is_err());
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 
-fn fixture() -> Result<std::path::PathBuf> {
-    let root = storage::private_directory(&std::env::temp_dir(), "among-rpm")?;
+fn fixture() -> Result<storage::TemporaryDirectory> {
+    let root = storage::TemporaryDirectory::new("among-rpm")?;
     fs::create_dir_all(root.join("packaging/rpm"))?;
     fs::create_dir_all(root.join("data"))?;
     // The real root manifest: its binding features are what the spec floors are
@@ -141,7 +140,6 @@ fn missing_field_wrong_version_and_unreferenced_payload_are_refused() -> Result<
 
     write_spec(&root, &original)?;
     assert!(rpm::check(&root, &rpm::spec_path(&root)).is_ok());
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 
@@ -199,7 +197,6 @@ fn a_plugin_cannot_re_enter_the_package_unnoticed() -> Result<()> {
         ),
     )?;
     assert!(rpm::check(&root, &rpm::spec_path(&root)).is_ok());
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 
@@ -208,7 +205,7 @@ fn a_spec_outside_the_project_or_named_with_a_version_is_refused() -> Result<()>
     let root = fixture()?;
     let original = spec_of(&root);
 
-    let elsewhere = storage::private_directory(&std::env::temp_dir(), "among-rpm-outside")?;
+    let elsewhere = storage::TemporaryDirectory::new("among-rpm-outside")?;
     fs::create_dir_all(elsewhere.join("packaging/rpm"))?;
     fs::write(elsewhere.join("packaging/rpm/among.spec"), &original)?;
     assert!(rpm::check(&root, &elsewhere.join("packaging/rpm/among.spec")).is_err());
@@ -219,8 +216,6 @@ fn a_spec_outside_the_project_or_named_with_a_version_is_refused() -> Result<()>
     )?;
     assert!(rpm::check(&root, &root.join("packaging/rpm/among-0.1.0.spec")).is_err());
 
-    fs::remove_dir_all(root)?;
-    fs::remove_dir_all(elsewhere)?;
     Ok(())
 }
 
@@ -262,7 +257,6 @@ fn duplicated_headers_payload_paths_and_licenses_are_refused() -> Result<()> {
 
     write_spec(&root, &original)?;
     check(&root)?;
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 
@@ -298,7 +292,6 @@ fn license_materials_must_exist_and_survive_nodocs_installs() -> Result<()> {
         fs::write(root.join(path), restore)?;
     }
     check(&root)?;
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 
@@ -327,7 +320,6 @@ fn the_spec_cannot_choose_or_restrict_the_package_architecture() -> Result<()> {
             "{tag} was accepted"
         );
     }
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 
@@ -383,7 +375,6 @@ fn library_floors_follow_the_binding_api_level_and_cannot_be_understated() -> Re
     let report = check(&root)?;
     assert_eq!(report["library_minimums"][0]["declared"], "4.12");
     assert_eq!(report["library_minimums"][0]["binding_api_level"], "4.12");
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 
@@ -414,7 +405,8 @@ fn only_the_application_data_directory_is_forbidden_not_a_lookalike_sibling() ->
 
 #[test]
 fn the_package_creates_no_application_data_directory() -> Result<()> {
-    let spec = spec_of(&fixture()?);
+    let root = fixture()?;
+    let spec = spec_of(&root);
     assert!(
         !spec.contains("_datadir}/among"),
         "a fresh package must create or own nothing under /usr/share/among"

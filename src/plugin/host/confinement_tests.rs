@@ -65,9 +65,7 @@ pub(super) fn kernel_offers_full_protection() -> bool {
 }
 
 fn confined(setup: Setup<'_>) -> Confined {
-    let base = std::env::var_os("AMONG_CHECK_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let base = crate::plugin::fixture_evidence().unwrap_or_else(std::env::temp_dir);
     let root = base.join(format!(
         "confined-host-{}-{}",
         std::process::id(),
@@ -292,9 +290,7 @@ fn a_symbolic_link_in_the_data_directory_path_refuses_the_start() {
     if !kernel_offers_full_protection() {
         return;
     }
-    let base = std::env::var_os("AMONG_CHECK_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let base = crate::plugin::fixture_evidence().unwrap_or_else(std::env::temp_dir);
     let outside = base.join(format!("link-target-{}", std::process::id()));
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -468,9 +464,7 @@ fn official(
     declare_metrics: bool,
     packages: &std::path::Path,
 ) -> Confined {
-    let base = std::env::var_os("AMONG_CHECK_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let base = crate::plugin::fixture_evidence().unwrap_or_else(std::env::temp_dir);
     let root = base.join(format!(
         "official-host-{}-{}",
         std::process::id(),

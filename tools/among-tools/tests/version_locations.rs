@@ -21,8 +21,8 @@ fn repository() -> PathBuf {
 }
 
 /// A private copy of the files the check reads.
-fn copy() -> Result<PathBuf> {
-    let root = storage::private_directory(&std::env::temp_dir(), "among-version-locations")?;
+fn copy() -> Result<storage::TemporaryDirectory> {
+    let root = storage::TemporaryDirectory::new("among-version-locations")?;
     for file in FILES {
         let target = root.join(file);
         fs::create_dir_all(target.parent().ok_or("no parent")?)?;

@@ -209,8 +209,7 @@ mod tests {
     struct Scratch(PathBuf);
     impl Scratch {
         fn new(name: &str) -> Self {
-            let root = std::env::var_os("AMONG_CHECK_ROOT")
-                .map(PathBuf::from)
+            let root = crate::plugin::fixture_evidence()
                 .unwrap_or_else(std::env::temp_dir)
                 .join(format!("among-data-dir-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
