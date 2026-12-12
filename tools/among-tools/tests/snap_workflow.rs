@@ -8,6 +8,7 @@ fn main_snap_workflow_uses_native_rust_drivers_without_publication() -> Result<(
     let bytes = fs::read(root.join(".github/workflows/snap-build.yml"))?;
     let workflow: Value = serde_yaml_ng::from_slice(&bytes)?;
     assert_eq!(workflow["permissions"], json!({"contents":"read"}));
+    assert_eq!(workflow["on"], json!({"workflow_call":null}));
     let job = &workflow["jobs"]["snap"];
     let rows = job["strategy"]["matrix"]["include"]
         .as_array()
@@ -27,6 +28,11 @@ fn main_snap_workflow_uses_native_rust_drivers_without_publication() -> Result<(
         BTreeSet::from([("amd64", "ubuntu-24.04"), ("arm64", "ubuntu-24.04-arm")])
     );
     let steps = job["steps"].as_array().ok_or("Snap steps absent")?;
+    assert!(steps[0]["uses"]
+        .as_str()
+        .is_some_and(|action| action.starts_with("actions/checkout@")));
+    assert_eq!(steps[0]["with"]["fetch-depth"], 0);
+    assert_eq!(steps[0]["with"]["ref"], "${{ github.sha }}");
     let mut scripts = String::new();
     for step in steps {
         if let Some(action) = step["uses"].as_str() {
@@ -86,7 +92,48 @@ fn failure_evidence_upload_follows_the_check_root_the_job_exports() -> Result<()
         .iter()
         .find(|step| step["name"] == "Retain display check evidence after a failure")
         .ok_or("failure-evidence upload absent")?;
-    assert_eq!(upload["with"]["path"], "${{ env.AMONG_CHECK_ROOT }}/");
+    assert_eq!(upload["with"]["path"], "${{ runner.temp }}/among-checks/");
+    assert_eq!(
+        upload["if"],
+        "${{ failure() && env.AMONG_CHECK_ROOT != '' }}"
+    );
+    Ok(())
+}
+
+#[test]
+fn snap_inputs_are_published_only_after_their_producer_succeeds() -> Result<()> {
+    let workflow = snap_workflow()?;
+    let job = &workflow["jobs"]["snap"];
+    let steps = job["steps"].as_array().ok_or("no steps")?;
+    for (name, producer) in [
+        ("Retain built packages", "build"),
+        ("Transfer internal runtime inputs separately", "bind"),
+        (
+            "Identify the architectures ready for independent checks",
+            "upload",
+        ),
+    ] {
+        let step = steps
+            .iter()
+            .find(|step| step["name"] == name)
+            .ok_or("missing transfer step")?;
+        assert_eq!(
+            step["if"],
+            format!("${{{{ !cancelled() && steps.{producer}.outcome == 'success' }}}}")
+        );
+    }
+    let scripts = job_scripts(job)?;
+    for required in [
+        "prepare-stable-build",
+        "source-snapshot .",
+        "package-source-delivery",
+        "check-source-delivery",
+        "SHA256SUMS",
+        "build-record.json",
+    ] {
+        assert!(scripts.contains(required), "missing {required}");
+    }
+    assert!(!scripts.contains("snapcraft upload"));
     Ok(())
 }
 

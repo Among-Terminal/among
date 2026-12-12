@@ -107,11 +107,17 @@ fn offline_rehearsal_tools_are_not_invoked_by_any_workflow() -> Result<()> {
         }
         let text = fs::read_to_string(&path)?;
         for (index, line) in text.lines().enumerate() {
-            // `release-promotion` publishes to GitHub and the Store; a
-            // rehearsal driver of it must never return. The read-only
-            // `check-promotion-admission` and the offline `cargo test` suites
-            // do not name either command and stay allowed.
-            if line.contains("release-promotion") || line.contains("rehearse-stable-promotion") {
+            // Keep the retired publisher and direct Store writes out of CI.
+            if [
+                "release-promotion",
+                "rehearse-stable-promotion",
+                "snapcraft upload",
+                "snapcraft release",
+                "SNAPCRAFT_STORE_CREDENTIALS",
+            ]
+            .iter()
+            .any(|name| line.contains(name))
+            {
                 invocations.push(format!("{}:{}: {}", path.display(), index + 1, line.trim()));
             }
         }

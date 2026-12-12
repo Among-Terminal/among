@@ -1,13 +1,8 @@
 name: Snap build and installed checks
 
-# The Snap is published later from an already released tag, so this workflow
-# runs on demand, when called by another workflow, and once a day on main. It
-# depends on the Snap Store and must not block unrelated pull requests.
+# Only the verified release workflow calls this build. No Store publication.
 on:
-  workflow_dispatch:
   workflow_call:
-  schedule:
-    - cron: '17 3 * * *'
 
 permissions:
   contents: read
@@ -20,6 +15,9 @@ jobs:
 
   snap:
     needs: published-plugins
+    outputs:
+      amd64: ${{ steps.transfer.outputs.amd64 }}
+      arm64: ${{ steps.transfer.outputs.arm64 }}
     env:
       CARGO_BUILD_JOBS: '1'
     strategy:
@@ -36,7 +34,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # check-stable-source resolves refs/tags/<tag> against the pinned commit.
+          fetch-depth: 0
+          ref: ${{ github.sha }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: published-plugin-snap
@@ -57,9 +57,7 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/among-checks"
       - name: Capture native plugin profile before destructive Snap build changes the checkout
         env:
-          # The checkout is the pull request head, not GitHub's merge commit, so
-          # the profile is bound to the head commit.
-          EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_SOURCE: ${{ github.sha }}
         run: |
           bash scripts/ci/apt-install.sh -y --no-install-recommends libgtk-4-dev libadwaita-1-dev libvte-2.91-gtk4-dev pkg-config
           rustup toolchain install 1.98.1 --profile minimal
@@ -78,11 +76,31 @@ jobs:
       # it is given, so the values are handed over by name below.
       - name: Record the build identity for the About page
         run: sh scripts/build-identity.sh "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+      - name: Preserve the exact recipe and locked sources before building
+        run: |
+          test "$GITHUB_REF" = "refs/tags/v$AMONG_BUILD_VERSION"
+          tool="$PWD/tools/among-tools/target/release/among-tools"
+          version=$("$tool" package-version .)
+          case "$AMONG_BUILD_VERSION" in
+            "$version"-rc.*) ;;
+            "$version")
+              "$tool" prepare-stable-build . "$RUNNER_TEMP/stable" "$GITHUB_REF_NAME"
+              cd "$RUNNER_TEMP/stable"
+              "$tool" check-stable-build .
+              ;;
+            *) exit 1 ;;
+          esac
+          echo "SNAP_BUILD_ROOT=$PWD" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/builder"
+          cp .github/workflows/snap-build.yml "$RUNNER_TEMP/builder/"
+          cargo vendor --locked --sync tools/among-tools/Cargo.toml "$RUNNER_TEMP/vendor"
+          "$tool" source-snapshot . "$RUNNER_TEMP/vendor" "$RUNNER_TEMP/original-source.tar" > "$RUNNER_TEMP/builder/source-snapshot.json"
       - name: Build actual native core24 recipe
         id: build
         env:
           BUILD_ARCH: ${{ matrix.arch }}
         run: |
+          cd "$SNAP_BUILD_ROOT"
           sudo env CARGO_BUILD_JOBS=1 \
             "AMONG_BUILD_VERSION=$AMONG_BUILD_VERSION" \
             "AMONG_BUILD_COMMIT=$AMONG_BUILD_COMMIT" \
@@ -92,14 +110,17 @@ jobs:
           # date means snapcraft did not hand its environment to the part build.
           sudo grep -aqF "$AMONG_BUILD_COMMIT" prime/bin/among
           sudo grep -aqF "$AMONG_BUILD_DATE" prime/bin/among
-          version="$(sudo parts/among/build/among-tools-target/release/among-tools package-version .)"
+          version="$AMONG_BUILD_VERSION"
           test -f "among_${version}_${BUILD_ARCH}.snap"
+          if [ "$PWD" != "$GITHUB_WORKSPACE" ]; then
+            cp "among_${version}_${BUILD_ARCH}.snap" "$GITHUB_WORKSPACE/"
+          fi
           sha256sum "among_${version}_${BUILD_ARCH}.snap"
           printf 'SNAP_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
       - name: Inventory the actual staged packages against prime
         run: |
-          sudo env AMONG_CHECK_ROOT="$AMONG_CHECK_ROOT" parts/among/build/among-tools-target/release/among-tools \
-            inventory-snap-native prime parts/among/stage_packages snap-native-audit
+          sudo env AMONG_CHECK_ROOT="$AMONG_CHECK_ROOT" "$SNAP_BUILD_ROOT/parts/among/build/among-tools-target/release/among-tools" \
+            inventory-snap-native "$SNAP_BUILD_ROOT/prime" "$SNAP_BUILD_ROOT/parts/among/stage_packages" snap-native-audit
           sudo chown -R "$(id -u):$(id -g)" snap-native-audit "$AMONG_CHECK_ROOT"
           # Every staged package must ship its notices with this artifact.
           jq -e 'has("unresolved_notices") | not' snap-native-audit/inventory.json
@@ -111,11 +132,50 @@ jobs:
           retention-days: 14
       - name: Exact native sources of the staged packages
         run: |
+          mkdir "$RUNNER_TEMP/snap-sources"
           docker run --rm \
-            --mount "type=bind,source=$PWD/parts/among/build/among-tools-target/release/among-tools,target=/input/among-tools,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/snap-sources,target=/work" \
+            --mount "type=bind,source=$SNAP_BUILD_ROOT/parts/among/build/among-tools-target/release/among-tools,target=/input/among-tools,readonly" \
             --mount "type=bind,source=$PWD/snap-native-audit,target=/input/native,readonly" \
             --mount "type=bind,source=$PWD/packaging/ci/snap-sources/check.sh,target=/input/check.sh,readonly" \
             ubuntu:24.04 sh /input/check.sh
+      - name: Bind each Snap to its corresponding sources
+        env:
+          BUILD_ARCH: ${{ matrix.arch }}
+        run: |
+          tool="$PWD/tools/among-tools/target/release/among-tools"
+          builder="$RUNNER_TEMP/builder"
+          snap list core24 snapcraft > "$builder/build-snaps.txt"
+          dpkg-query -W > "$builder/builder-packages.txt"
+          prefix="among-terminal-$BUILD_ARCH"
+          mkdir snap-release
+          cp "among_${SNAP_VERSION}_${BUILD_ARCH}.snap" "snap-release/$prefix.snap"
+          sudo env AMONG_CHECK_ROOT="$AMONG_CHECK_ROOT" "$tool" package-source-delivery \
+            "snap-release/$prefix.snap" "$RUNNER_TEMP/original-source.tar" snap-native-audit \
+            "$RUNNER_TEMP/snap-sources/native-sources" "$RUNNER_TEMP/snap-sources/apt-authentication" \
+            "$SNAP_BUILD_ROOT/prime" "$builder" docs/source-delivery.md "$RUNNER_TEMP/delivery"
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/delivery" "$AMONG_CHECK_ROOT"
+          mv "$RUNNER_TEMP/delivery/among-source-materials.tar" "snap-release/$prefix-snap-sources.tar"
+          jq --arg file "$prefix-snap-sources.tar" '.source_bundle.filename = $file' \
+            "$RUNNER_TEMP/delivery/source-association.json" > "snap-release/$prefix-snap-association.json"
+          "$tool" check-source-delivery "snap-release/$prefix-snap-association.json" \
+            "snap-release/$prefix-snap-sources.tar" "snap-release/$prefix.snap"
+          cd snap-release
+          test "$(stat -c %s "$prefix-snap-sources.tar")" -lt 2147483648
+          sha256sum "$prefix.snap" "$prefix-snap-sources.tar" "$prefix-snap-association.json" > SHA256SUMS
+          jq -Rn --arg tag "$GITHUB_REF_NAME" --arg sha "$GITHUB_SHA" --arg arch "$BUILD_ARCH" --arg version "$SNAP_VERSION" \
+            '{tag:$tag,source_sha:$sha,target:"core24",architecture:$arch,version:$version,files:([inputs | split("  ") | {(.[1]):.[0]}] | add)}' \
+            < SHA256SUMS > build-record.json
+          if [[ "$SNAP_VERSION" != *-rc.* ]]; then
+            "$tool" check-stable-source .. build-record.json "$prefix-snap-sources.tar"
+          fi
+      - name: Transfer the checked delivery to release assembly
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: snap-release-${{ matrix.arch }}
+          path: snap-release/
+          if-no-files-found: error
+          retention-days: 5
       - name: Inspect and install exact bytes
         id: install
         env:
@@ -162,17 +222,18 @@ jobs:
       - name: Retain display check evidence after a failure
         # The job log names the failed check; its application log, helper
         # output and screenshots live only in these owned evidence directories.
-        if: ${{ failure() }}
+        if: ${{ failure() && env.AMONG_CHECK_ROOT != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: snap-display-evidence-${{ matrix.arch }}
-          path: ${{ env.AMONG_CHECK_ROOT }}/
+          path: ${{ runner.temp }}/among-checks/
           if-no-files-found: ignore
           retention-days: 5
       - name: Bind internal checkers for a separate clean runtime
+        id: bind
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
-          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SOURCE_SHA: ${{ github.sha }}
           BUILD_ARCH: ${{ matrix.arch }}
         run: |
           mkdir clean-snap-input clean-snap-input/docs
@@ -191,25 +252,28 @@ jobs:
           cd clean-snap-input
           sha256sum among.snap tag docs/plugins.md tools/among-tools tools/checker-record.json clipboard/among-tools clipboard/checker-record.json audio/audio-probe audio/audio-receipt.json retirement/audio-probe retirement/audio-receipt.json observed-profile/transfer.json > SHA256SUMS
       - name: Transfer internal runtime inputs separately
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: upload
+        if: ${{ !cancelled() && steps.bind.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: clean-snap-input-${{ matrix.arch }}
           path: clean-snap-input/
+          if-no-files-found: error
           include-hidden-files: true
           retention-days: 5
+      - name: Identify the architectures ready for independent checks
+        id: transfer
+        if: ${{ !cancelled() && steps.upload.outcome == 'success' }}
+        run: echo "${{ matrix.arch }}=ready" >> "$GITHUB_OUTPUT"
       - name: Retain built packages
         # Keep packages at the archive root; evidence paths would change its common root.
-        if: ${{ always() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: snap-checked-${{ matrix.arch }}
           path: '*.snap'
           if-no-files-found: error
           retention-days: 5
-      - name: Publication boundary
-        if: ${{ always() }}
-        run: echo 'Build/install/runtime only; publication requires separate protected release gates' >> "$GITHUB_STEP_SUMMARY"
 
   packaged-identity:
     needs: snap
@@ -219,7 +283,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
       - name: Install verification prerequisites
         run: |
           bash scripts/ci/apt-install.sh -y squashfs-tools
@@ -231,7 +295,8 @@ jobs:
           path: artifacts
       - name: Both architectures must be present
         run: |
-          set -- $(find artifacts -name '*.snap')
+          shopt -s nullglob
+          set -- artifacts/*.snap
           test "$#" -eq 2 || { echo "expected both architectures, found $#" >&2; exit 1; }
           ls -l artifacts
       # These tests are the only place the packaged identity gate actually
@@ -240,28 +305,25 @@ jobs:
       - name: Packaged identity gates
         env:
           AMONG_SNAP_ARTIFACTS: ${{ github.workspace }}/artifacts
+          AMONG_SNAP_TAG: ${{ github.ref_name }}
         run: cargo test --locked --manifest-path tools/among-tools/Cargo.toml --test promoted_snap_identity
 
   clean-runtime:
     needs: snap
     # An unrelated build-host display failure must not suppress the transferred
-    # artifact's independent loader/audio checks. Missing inputs still fail.
-    if: ${{ !cancelled() }}
+    # artifact's independent loader/audio checks. A failed transfer fails its producer.
+    if: ${{ !cancelled() && (needs.snap.outputs.amd64 == 'ready' || needs.snap.outputs.arm64 == 'ready') }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: amd64
-          - runner: ubuntu-24.04-arm
-            arch: arm64
+        include: ${{ fromJSON(needs.snap.outputs.amd64 == 'ready' && needs.snap.outputs.arm64 == 'ready' && '[{"runner":"ubuntu-24.04","arch":"amd64"},{"runner":"ubuntu-24.04-arm","arch":"arm64"}]' || needs.snap.outputs.amd64 == 'ready' && '[{"runner":"ubuntu-24.04","arch":"amd64"}]' || '[{"runner":"ubuntu-24.04-arm","arch":"arm64"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: clean-snap-input-${{ matrix.arch }}
@@ -296,7 +358,7 @@ jobs:
       - name: Execute bound native checkers without build tools or source checkout
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
-          EXPECTED_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_SOURCE: ${{ github.sha }}
         run: |
           tag=$(cat clean-snap-input/tag)
           docker exec among-clean-runtime runuser -u among-runtime -- env \

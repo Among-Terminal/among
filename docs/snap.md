@@ -5,10 +5,9 @@ Installed-runtime acceptance must use the exact artifact on its target
 architecture. A build alone does not establish release approval or compatibility;
 a Debian-built executable is not proof of Ubuntu ABI compatibility.
 
-The initial [recipe](../snap/snapcraft.yaml) uses the candidate name `among` to
-retain the command name; registration remains owner-only and may fail if the
-name is unavailable. Its grade is deliberately `devel`, so this candidate cannot
-be promoted to stable. The Rust plugin builds both package paths with locked
+The [recipe](../snap/snapcraft.yaml) uses the name `among` to retain the command
+name. Release candidates use grade `devel`. Stable builds use a separate copy
+of the source tree with grade `stable`. The Rust plugin builds both package paths with locked
 dependencies and toolchain 1.98.1; package versions must match before injection.
 No plugin is bundled: official plugins are installed from their own repository
 through Preferences → Plugins. Native payload source/license collection and installed runtime
@@ -33,7 +32,7 @@ Current package construction belongs only to GitHub release CI, using native
 amd64/arm64 runners and the preserved source/recipe inputs. Inspect the resulting
 artifact and run its library/classic linters. Only then install the exact checked
 artifact into a dedicated test
-machine with `snap install --dangerous --classic ./among_<version>_amd64.snap`.
+machine with `snap install --dangerous --classic ./among-terminal-amd64.snap`.
 That command changes system state: do not run it on a personal machine as part
 of routine checks. Local installation occurred only in the separate test VM;
 no publication command has been executed.
@@ -55,7 +54,10 @@ validates transferred hashes before installing the exact Snap, validates checker
 records before running acceptance, and rejects wrong source and altered bytes.
 These digests protect the trusted CI transfer; they are not independent signatures.
 
-`.github/workflows/snap-build.yml` uses
+The release workflow calls `.github/workflows/snap-build.yml` only for RC
+and stable tags. It downloads the build prerequisites from the Snap Store.
+Both architectures ship on GitHub with sources, associations and SHA256SUMS.
+The workflow uses
 `packaging/ci/snap-runtime/Dockerfile` and `check-installed.sh` for this separate
 runtime. Systemd, securityfs and AppArmor preparation require a privileged
 container only on a disposable hosted runner. The checks run as an unprivileged
@@ -81,19 +83,13 @@ The hosted flag requires both original GitHub-hosted markers. In a freshly creat
 KVM/QEMU guest omit it; the virtualization guard still applies. The clipboard
 helper is the prebuilt application example, not Python GI or a shipped checker.
 
-## Confinement and approval
+## Confinement
 
 Arbitrary host shells, developer tools, project files and external executables
 are core terminal behavior. Classic confinement provides unsandboxed host access;
-it is not a security boundary. Declaring `confinement: classic` is sufficient for
-local crafting, but distributing through the Snap Store requires Store-team
-approval. The publisher must register an available name and submit the classic
-review request; ownership and approval are not granted by this repository.
-
-The official guide links the Store review process. Explain why narrower
-interfaces cannot provide the intended host terminal behavior and follow the
-reviewer's publisher/account-verification requests. Neither approval nor name
-availability has been checked for Among Terminal.
+it is not a security boundary. Verify the downloaded file against the release's
+`SHA256SUMS` before installing it. GitHub distributes the file without a Store
+assertion, so local installation requires `--dangerous`.
 
 ## Build and runtime gates
 

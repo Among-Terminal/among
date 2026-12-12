@@ -42,8 +42,50 @@ fn write_sums(directory: &Path, names: &[&str]) -> Result<()> {
     Ok(())
 }
 
+fn snap_fixture(inputs: &Path, tag: &str, arch: &str) -> Result<()> {
+    let dir = inputs.join(format!("snap-release-{arch}"));
+    fs::create_dir(&dir)?;
+    let snap = format!("among-terminal-{arch}.snap");
+    let bundle = format!("among-terminal-{arch}-snap-sources.tar");
+    let association = format!("among-terminal-{arch}-snap-association.json");
+    let binary = format!("snap {arch} {tag}");
+    fs::write(dir.join(&snap), &binary)?;
+    let source = b"original";
+    let inventory = serde_json::to_vec(&json!({
+        "schema": 1, "files": {"original-source.tar": sha(source)?}
+    }))?;
+    let mut archive = tar::Builder::new(Vec::new());
+    for (name, bytes) in [
+        ("original-source.tar", source.as_slice()),
+        ("delivery-inventory.json", &inventory),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        archive.append_data(&mut header, name, bytes)?;
+    }
+    let bytes = archive.into_inner()?;
+    fs::write(dir.join(&bundle), &bytes)?;
+    let record = json!({
+        "schema": 1,
+        "snap": {"filename":snap,"sha256":sha(binary.as_bytes())?},
+        "source_bundle":{"filename":bundle,"sha256":sha(&bytes)?},
+        "original_source_sha256":sha(source)?
+    });
+    fs::write(dir.join(&association), serde_json::to_vec(&record)?)?;
+    let names = [snap.as_str(), bundle.as_str(), association.as_str()];
+    write_sums(&dir, &names)?;
+    let mut build = json!({"tag":tag, "source_sha":commit(), "architecture":arch, "target":"core24","files":{}});
+    for name in names {
+        build["files"][name] = json!(sha(&fs::read(dir.join(name))?)?);
+    }
+    fs::write(dir.join("build-record.json"), serde_json::to_vec(&build)?)?;
+    Ok(())
+}
+
 /// Artifact directories shaped like the ones `deb-release.yml`,
-/// `rpm-release.yml` and the AppImage workflow upload.
+/// `rpm-release.yml` and the AppImage and Snap workflows upload.
 fn fixture(root: &Path) -> Result<PathBuf> {
     fixture_for(root, TAG, VERSION)
 }
@@ -108,6 +150,7 @@ fn fixture_for(root: &Path, tag: &str, version: &str) -> Result<PathBuf> {
         )?;
     }
     for (arch, machine) in [("amd64", 62u16), ("arm64", 183u16)] {
+        snap_fixture(&inputs, tag, arch)?;
         let directory = inputs.join(format!("appimage-{arch}"));
         fs::create_dir(&directory)?;
         let name = format!("among-{plain}-{arch}.AppImage");
@@ -186,6 +229,9 @@ fn complete_inventory_is_staged_with_version_free_names_and_verifiable_sums() ->
         "among-terminal-fedora44.src.rpm",
         "among-terminal-arm64.AppImage",
         "among-terminal-amd64-appimage-sources.tar",
+        "among-terminal-amd64.snap",
+        "among-terminal-arm64-snap-sources.tar",
+        "among-terminal-arm64-snap-association.json",
     ] {
         assert!(names.contains(&expected.to_string()), "{expected}");
     }
@@ -243,7 +289,24 @@ fn complete_inventory_is_staged_with_version_free_names_and_verifiable_sums() ->
 #[test]
 fn damaged_or_foreign_inputs_are_refused_before_output() -> Result<()> {
     type Damage = fn(&Path) -> Result<()>;
-    let cases: [(&str, Damage); 17] = [
+    let cases: [(&str, Damage); 20] = [
+        ("changed Snap", |inputs| {
+            Ok(fs::write(
+                inputs.join("snap-release-amd64/among-terminal-amd64.snap"),
+                b"changed",
+            )?)
+        }),
+        ("missing Snap sources", |inputs| {
+            Ok(fs::remove_file(inputs.join(
+                "snap-release-arm64/among-terminal-arm64-snap-sources.tar",
+            ))?)
+        }),
+        ("wrong Snap commit", |inputs| {
+            let path = inputs.join("snap-release-arm64/build-record.json");
+            let mut record = storage::parse_json(&fs::read(&path)?)?;
+            record["source_sha"] = json!("d".repeat(40));
+            Ok(fs::write(path, serde_json::to_vec(&record)?)?)
+        }),
         ("missing AppImage", |inputs| {
             Ok(fs::remove_file(
                 inputs.join("appimage-arm64/among-0.1.0-rc.11-arm64.AppImage"),
@@ -521,8 +584,8 @@ fn attached_names_carry_no_version_and_no_character_github_renames() {
 fn inputs_are_named_exactly_without_runtime_evidence_or_failure_logs() {
     let names = release_assets::input_artifacts();
     // Four DEB, four RPM, two AppImage and two AppImage source artifacts,
-    // plus the two amd64 RPM build artifacts that carry the SRPMs.
-    assert_eq!(names.len(), 14);
+    // two Snap deliveries and the two amd64 RPM builds carrying the SRPMs.
+    assert_eq!(names.len(), 16);
     for internal in [
         "appimage-SHA256SUMS",
         "appimage-checker-amd64",

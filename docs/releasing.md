@@ -1,42 +1,8 @@
-# First publication guide
+# Release guide
 
-Release builds and publication are separate operations. A successful build does
-not authorize publication: package acceptance, source delivery, credentials and
-owner approval must be established for the exact artifacts being published.
-
-### Two-architecture promotion records
-
-Public promotion requires schema 2. The record's `architectures` map must contain
-both `amd64` and `arm64`, each mapping `snap`, `source` and `association` to
-distinct filenames in the digest-bound `assets` map. Gate receipts include all
-six checks for each architecture, in addition to the aggregate checks. Packaged
-architecture is read from each Snap, not inferred from its filename. Each source
-bundle and association is checked against its Snap; stable source inputs must
-match the tag for both bundles.
-
-`among-tools check-promotion-admission RECORD GATES ASSETS --approved` enforces
-the read-only half of this contract today: approval, provenance, exact gate and
-digest binding, all six gates per architecture and the complete artifact set. It
-returns `published: false` and performs no endpoint operation. Schema-1 records
-remain readable for historical offline fixtures but cannot authorize the first
-public release's two-architecture payload.
-
-The publishing half is `among-tools release-promotion` (below). Its GitHub
-adapter drives `/usr/bin/gh`; its Store adapter uploads and releases with
-`/usr/bin/snapcraft` and reads each revision's `sha3-384`, version and
-architectures from the Store HTTPS API with `/usr/bin/curl`, because no
-Snapcraft CLI command prints that digest machine-readably. Those adapters are
-tested only against stand-in programs; they have not run against the real
-GitHub or Store services. Do not substitute human-readable table parsing for
-the digest check, and do not treat a successful `check-promotion-admission` as
-evidence that anything was published.
-
-Sources for both architectures become public before any Store channel advances.
-A partial Store failure leaves the immutable release available and does not
-advance the nightly success marker. Retry reconciles completed revisions by
-architecture and exact digest. Schema 1 remains readable in historical offline
-fixtures but is refused by the public promotion CLI; the old single-architecture
-rehearsal is not evidence for this new release model.
+RC and stable tags produce GitHub Release drafts. Only the owner publishes a
+reviewed draft. The Snap build uses the Store to install its prerequisites.
+There is no scheduled build, Store upload, channel change or Store credential.
 
 ## 1. Establish ownership and protections
 
@@ -48,25 +14,9 @@ only to releases published afterwards.
 
 Protect `main`: require pull requests, review and the Checks job; disallow force
 push/deletion. Restrict creation/update/deletion of `v*` tags to authorized release
-maintainers. Create a protected `publishing` environment with required reviewers,
-prevent self-review where available, and restrict deployments to release tags or
-the intended main nightly workflow. Confirm your GitHub plan supports the needed
-environment/ruleset enforcement; a YAML name alone does not protect secrets.
+maintainers. Use a protected release environment for any publication credentials.
 
-Create a Snapcraft developer account through Ubuntu One. In your own terminal:
-
-```sh
-snapcraft login
-snapcraft register among
-```
-
-`among` is a candidate name, not a claim of availability. If unavailable, resolve
-the name/command design before changing metadata. Follow the official
-[classic review guide](snap.md): host shell/tool access requires classic
-confinement and Store approval before distribution. Fulfil publisher verification
-requested during review; no approval has been obtained here.
-
-## 2. Prepare the listing and artifact
+## 2. Prepare the artifacts
 
 Use the original `data/com.github.among-terminal.svg`, accurate screenshots and the
 approved silent README promo or [feature demonstrations](https://among-terminal.github.io/features/). Describe classic host access,
@@ -113,34 +63,10 @@ Stable promotion now also checks each archived original public source file again
 the actual tag's Git blob, allowing only the recorded grade overlay. A self-consistent
 source/binary digest association for another commit is insufficient.
 
-## 3. Keep credentials scoped and expiring
+## 3. Credentials
 
-Never paste credentials in chat, commit them, attach them to build artifacts or
-enable shell tracing around them. PR jobs get read-only permissions and no Store
-secret. Protected promotion must use the narrowest destination-specific access.
-
-After approval, export separate edge/stable credentials on your own machine. Use
-an explicit future ISO-8601 expiry suitable for your release window:
-
-```sh
-umask 077
-snapcraft export-login --snaps=among --channels=edge \
-  --acls=package_access,package_push,package_release --expires=<ISO-8601-expiry> edge.login
-snapcraft export-login --snaps=among --channels=stable \
-  --acls=package_access,package_push,package_release --expires=<ISO-8601-expiry> stable.login
-```
-
-Replace placeholders locally. Check current CLI help/Store ACL support before
-exporting; never use stdout as the destination in a recorded terminal.
-`SNAPCRAFT_STORE_CREDENTIALS` must hold the exported file's contents, not its
-path, as Snapcraft's
-[Authenticate](https://ubuntu.com/docs/snapcraft/8/how-to/publishing/authenticate/)
-guide requires; `release-promotion` refuses a value that is not an exported
-Ubuntu One login before contacting any destination. Put values
-only in the protected environment's secret manager when the publication workflows
-are implemented, then remove the local files securely according to your system's
-storage policy. Rotate before expiry or immediately on suspected compromise.
-Do not configure a real publishing secret merely to run offline tests.
+Keep credentials out of build logs, source archives and release assets.
+The draft job alone receives write access to the repository.
 
 ## 4. Stable version and immutable provenance
 
@@ -165,100 +91,8 @@ example is retained only for initial amd64 compatibility, not six-target stable
 release acceptance. `among-tools check-release-metadata .` checks the candidate
 recipe, both versions/licenses, AppStream/desktop identity and override shell
 syntax; it does not build or test a Snap. Execute project tools in containers.
-
-Promotion is run with the Rust entry point. It re-derives stable provenance
-from the protected checkout, verifies the packaged Snap identity per
-architecture, and only then contacts GitHub and the Store. It publishes: it
-creates and publishes the GitHub release, uploads and releases each
-architecture's Snap, and for a nightly rolls the success marker. It therefore
-needs `GH_TOKEN` and `SNAPCRAFT_STORE_CREDENTIALS` and belongs only in a
-protected release job:
-
-```sh
-AMONG_PROTECTED_APPROVAL=yes \
-among-tools release-promotion \
-  /path/to/record.json /path/to/gates.json /path/to/artifacts \
-  owner/name /path/to/checkout
-```
-
-Without `AMONG_PROTECTED_APPROVAL=yes` the command refuses before it reads a
-record, a gate or an artifact. No workflow invokes it yet.
-
-The portable policy, staging and identity checks remain:
-
-```sh
-cargo test --locked --manifest-path tools/among-tools/Cargo.toml \
-  --test promotion --test promotion_nightly --test promotion_preflight \
-  --test promotion_destinations --test adapter_processes --test nightly
-tools/among-tools/target/release/among-tools check-release-metadata .
-```
-
-`check-promotion-admission` checks explicit approval, strict stable provenance,
-exact source/artifact gate binding, all six gates and both architecture
-receipts, and real artifact bytes. It is read-only and returns
-`published: false`; it does not perform any endpoint reconciliation or upload.
-It accepts a nightly record as well as a stable one; nightly publication itself
-remains deferred because no workflow schedules it.
-
-The Rust suites above test approval/gate refusal, immutable asset/source
-conflicts, numeric stable version order, zero-write unchanged runs, partial
-failure recovery against an in-process stand-in for both destinations, and the
-adapters' read paths (release and marker lookup, Store revision metadata),
-credentials and error handling against stand-in `gh` and `curl` programs. The
-adapters' write paths (GitHub prepare, publish and roll; Store upload and
-release) are not driven by any test yet. None of this is proof of
-authenticated hosted execution.
-No daily workflow exists. The only tag workflow that writes to GitHub creates a
-release draft (section 5); it publishes nothing, and no automated publisher
-should be considered operational yet.
-
-The migrated Rust selector is retained as deferred functionality. Its offline
-tests use disposable Git objects and mocked read-only `gh api` responses. It
-resolves main once, skips only a complete matching marker, retains the original
-version on prepared retries, and refuses authentication failures instead of
-treating them as missing releases. Output creation is exclusive; endpoint error
-text and credentials are not returned. Manual read-only use in a container:
-
-```sh
-among-tools select-nightly . OWNER/REPO ./new-selection.json
-```
-
-This command only selects; it does not build, upload, publish, replace rolling
-assets or advance a Store channel. No schedule or edge promotion is activated.
-
-The adapter publishes the immutable GitHub release **including sources before**
-advancing the Store channel, so newly served binaries already have corresponding
-source downloads. A Store failure leaves that GitHub release intact but does not
-advance nightly success. The rolling preview is marked `rolling` before its
-assets change and `complete` only after both destinations and all preview writes
-succeed. Each `nightly-<full-SHA>` release preserves historical source materials.
-The nightly selector can resume a prepared release using its original version;
-a next-day retry must download/reuse those checked artifacts, not rebuild them
-with a new date. Missing assets in an already public immutable release are a
-hard failure, not permission to silently add/replace bytes.
-
-Publication also checks the remote tag's peeled commit, packaged identity and
-grade, and the actual binary/source association before contacting the Store.
-Store revisions require the exact SHA3-384, not matching names or version alone.
-Missing digest fields fail closed. Credential-dependent errors are not echoed.
-`AMONG_PROTECTED_APPROVAL=yes` is only a local intent guard: it is **not** a
-substitute for the GitHub protected environment/rulesets described above.
-
-The planned schedule is 03:17 UTC daily on main, with a rolling GitHub `nightly`
-prerelease and Snap edge. Resolve main once; compare the immutable commit to the
-last fully successful publication marker. Unchanged commits must make zero
-publication calls. Include UTC date/source SHA in the bounded Snap version.
-
-Serialize promotion, reconcile matching existing artifacts on retries and advance
-the success marker only after both destinations succeed. A partial failure is not
-success and must remain retryable. Caches are not success markers. Document a
-manual rerun against the original commit, not today's new branch head.
-
-Actions must be explicitly enabled after review. No scheduled or publishing
-workflow is currently present, so enabling Checks alone does not publish
-nightlies; a release tag only fills a draft (section 5). Once scheduled
-workflows exist, disable the specific scheduled workflow in GitHub Actions when
-pausing nightlies; preserve stable controls and prior provenance.
+The offline checks do not publish artifacts. The owner reviews the draft and
+its corresponding sources before publication.
 
 ## 4a. The release cycle
 
@@ -358,7 +192,7 @@ these inputs:
 | Input | Effect |
 |---|---|
 | `candidate` = `N` (for example `1`) | Tags the release commit `vX.Y.Z-rc.N` and starts the draft workflow on it; the draft is a prerelease. |
-| `stable` ticked | Tags the release commit `vX.Y.Z` and starts the stable draft. Allowed only when a `vX.Y.Z-rc.N` tag already points at that same commit, so the stable bytes are the tested bytes. |
+| `stable` ticked | Tags the release commit `vX.Y.Z` and starts the stable draft. A `vX.Y.Z-rc.N` tag must already point at the same commit. Stable packages are rebuilt and checked with the stable version. The Snap grade changes to `stable`. |
 | `release_commit` (optional) | The release commit to act on, 7 to 40 lowercase hexadecimal digits. By default the tip of `main` must itself be the release commit; name the commit when `main` has moved on since it. It must be contained in `main`. |
 
 Give `candidate` or `stable`, never both. The tag always goes on the release
@@ -402,7 +236,7 @@ Pushing a `v*` tag, or starting the workflow by hand on a `v*` tag as
 `release-tag.yml` does (section 4a), runs `.github/workflows/release-draft.yml`.
 A manual start first passes the `verify-ref` job, which fails unless the ref is a
 `v*` tag and its commit is contained in `main`. In one run it
-calls `deb-release.yml`, `rpm-release.yml` and `appimage-release.yml`, which
+calls `deb-release.yml`, `rpm-release.yml`, `appimage-release.yml` and `snap-build.yml`, which
 build and install-check every package for amd64 and arm64. Only if all of their
 jobs pass does it fill the tag's GitHub Release draft; any failure leaves
 releases untouched. The DEB and RPM workflows have no trigger of their own; they
@@ -410,8 +244,8 @@ run only when called this way.
 
 | Job | Token | Does |
 |---|---|---|
-| `verify-ref` | `contents: read` | full-depth checkout; for a manual start, requires a `v*` tag ref whose commit is contained in `main`; a tag push passes through |
-| `deb`, `rpm`, `appimage` | `contents: read` | build and installed checks, after `verify-ref` |
+| `verify-ref` | `contents: read` | requires a stable or candidate tag for every run. Manual starts also verify the tag commit and its ancestry on `main` |
+| `deb`, `rpm`, `appimage`, `snap` | `contents: read` | build and installed checks, after `verify-ref` |
 | `assemble` | `contents: read` | `among-tools stage-release-assets`: selects, binds and checksums the files; `among-tools release-notes`: renders the description |
 | `draft` | `contents: write` | creates or reconciles the draft, uploads, verifies; runs nothing it downloaded |
 
@@ -419,6 +253,7 @@ run only when called this way.
 `deb-{debian13,ubuntu24.04}-{amd64,arm64}` (the `.deb` and the binary archive),
 `rpm-{fedora43,fedora44}-{amd64,arm64}` (the binary RPM),
 `rpm-checked-{fedora43,fedora44}-amd64` (the SRPM),
+`snap-release-{amd64,arm64}` (the package, source bundle, association, build record and checksums),
 `appimage-{amd64,arm64}` (`among-<version>-<arch>.AppImage` and its audit
 record) and `appimage-sources-{amd64,arm64}` (the Debian source packages of the
 libraries each AppImage bundles, with `sources.json`). Every DEB, archive and
@@ -433,7 +268,9 @@ they are attached as one tar per architecture, because the LGPL libraries in the
 AppImage must be accompanied by their corresponding source. Checker binaries,
 build records, audit records and runtime evidence are not attached.
 
-The draft holds nineteen assets under version-free names, the same for every
+Each Snap delivery must match its tag, commit, architecture and build digests.
+Assembly verifies the source association and the bundle inventory again.
+The draft holds twenty-five assets under version-free names, the same for every
 tag, so `releases/latest/download/<name>` (linked from the README) always
 fetches the newest stable file:
 
@@ -445,6 +282,9 @@ fetches the newest stable file:
 | two SRPM | `among-terminal-{fedora43,fedora44}.src.rpm` |
 | two AppImages | `among-terminal-{amd64,arm64}.AppImage` |
 | two AppImage source archives | `among-terminal-{amd64,arm64}-appimage-sources.tar` |
+| two Snaps | `among-terminal-{amd64,arm64}.snap` |
+| two Snap source archives | `among-terminal-{amd64,arm64}-snap-sources.tar` |
+| two Snap associations | `among-terminal-{amd64,arm64}-snap-association.json` |
 | checksums | `SHA256SUMS` |
 
 Build outputs keep their versioned names; only the attached name differs.
@@ -501,43 +341,9 @@ no `jq`, skip them, and the Checks workflow runs them with its ignored-test
 runner. Without `jq` the draft step stops with `jq is required on the runner`
 before any GitHub call.
 
-## 6. Publication, verification and rollback
+## 6. Verification and rollback
 
-The following are owner-only external operations, **not executed here**:
-
-```sh
-snapcraft upload --release=edge ./among_<nightly-version>_amd64.snap
-snapcraft upload --release=stable ./among_<stable-version>_amd64.snap
-snapcraft status among
-snapcraft revisions among
-```
-
-Use only the approved, tested artifact. Verify GitHub source SHA/asset hashes and
-the Store revision/channel/version after publication. On a separate test machine
-install with `snap install --classic among`, verify the listed version and repeat
-host-tool/project/plugin/focus checks. Never assume an upload means runtime passed.
-
-Rollback by re-promoting an already verified prior Store revision with
-`snapcraft release among <known-good-revision> stable`, then verify channel status.
-Do not rewrite immutable stable Git tags or replace historical release assets.
-For a local test installation, `snap revert among` is a separate machine-local
-operation, not a replacement for channel rollback. Preserve user config/data.
-
-## Current evidence and blockers
-
-Checks YAML passes actionlint; its local native equivalents have run, but hosted
-Actions have not. Offline stable policy fixtures use disposable repositories and
-fake assets and contact no publishing endpoint. Those results are not a hosted
-release rehearsal. Snap build/runtime/source compliance, protected publication
-and retry-safe nightlies, reviewed video, and Store/GitHub setup remain separate
-gates. No credential is requested in chat.
-
-## Official command sources (checked 2026-10-07)
-
-- [Register a snap](https://ubuntu.com/docs/snapcraft/9.1/how-to/publishing/register-a-snap/index.html.md)
-- [Publish a snap](https://ubuntu.com/docs/snapcraft/9.1/how-to/publishing/publish-a-snap/index.html.md)
-- [Export scoped credentials](https://ubuntu.com/docs/snapcraft/9.1/reference/commands/export-login/index.html.md)
-- [Classic/core24 source checks](snap.md)
-
-These are current official Markdown sources selected through the Snapcraft llms
-index. Export/register/upload commands are documented, not actually executed.
+Verify every file against the published SHA256SUMS before installation.
+To revert a local Snap installation, use `snap revert among` when a previous
+revision is available. Preserve user data and leave historical Git tags and
+release assets unchanged.
