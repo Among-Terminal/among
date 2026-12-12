@@ -830,6 +830,18 @@ fn build_with_writer(
     // Start from mirroring that placement again in a right-to-left split.
     resize_hint.set_direction(gtk::TextDirection::Ltr);
     pane_overlay.add_overlay(&resize_hint);
+    let divider_drag: Rc<RefCell<Option<DividerDrag>>> = Rc::new(RefCell::new(None));
+    pane_overlay.connect_get_child_position({
+        let drag = Rc::downgrade(&divider_drag);
+        move |overlay, child| {
+            if !child.has_css_class("pane-resize-hint") {
+                return None;
+            }
+            let drag = drag.upgrade()?;
+            let active = drag.try_borrow().ok()?;
+            resize_hint_bounds(overlay, child, &active.as_ref()?.paned)
+        }
+    });
 
     let workspace_list = gtk::ListBox::new();
     workspace_list.set_selection_mode(gtk::SelectionMode::Single);
@@ -907,7 +919,7 @@ fn build_with_writer(
         pane_area,
         pane_overlay,
         resize_hint,
-        divider_drag: Rc::new(RefCell::new(None)),
+        divider_drag,
         divider_press: Rc::new(RefCell::new(None)),
         header_bar,
         workspace_header,
@@ -5906,26 +5918,6 @@ fn update_divider_drag(ctx: &Window, dx: f64, dy: f64) {
     paned.set_position(target);
     let frame = leading_frame_size(ctx, &path);
     update_resize_hint(ctx, &paned, target, cell, leading, frame);
-    // GTK queues the child allocation, so the frame read above is the previous
-    // size. Refresh once that allocation has been applied, otherwise a stopped
-    // pointer leaves the hint's cell count one step behind.
-    let handle = ctx.handle();
-    glib::idle_add_local_once(move || {
-        let Some((current, path, cell)) = handle
-            .divider_drag
-            .borrow()
-            .as_ref()
-            .map(|drag| (drag.paned.clone(), drag.path.clone(), drag.cell))
-        else {
-            return;
-        };
-        if current != paned {
-            return;
-        }
-        let (leading, _) = split_chrome(&handle, &path);
-        let frame = leading_frame_size(&handle, &path);
-        update_resize_hint(&handle, &current, current.position(), cell, leading, frame);
-    });
 }
 
 /// The pointer distance along a divider's axis, mirrored for a right-to-left
@@ -6023,39 +6015,46 @@ fn update_resize_hint(
     let text = resize_hint_text(percent, sizes);
     ctx.resize_hint.set_text(&text);
     ctx.resize_hint.set_visible(true);
+    // Both positions can produce the same label size, so changing the text
+    // alone does not guarantee another overlay allocation.
+    ctx.pane_overlay.queue_allocate();
+}
 
+// GTK allocates the main child before positioning overlays. At this point
+// the visible frame has moved, even if the drag event ran before layout.
+// Using an allocation also keeps previous margins out of the measured size.
+fn resize_hint_bounds(
+    overlay: &gtk::Overlay,
+    hint: &gtk::Widget,
+    paned: &gtk::Paned,
+) -> Option<gtk::gdk::Rectangle> {
     let horizontal = paned.orientation() == gtk::Orientation::Horizontal;
-    // The hint sits beside the handle the user sees, which in RTL is mirrored.
-    let handle = f64::from(physical_divider_position(paned));
-    let (px, py) = if horizontal {
-        (handle as f32, paned.height() as f32 / 2.0)
+    let adjacent = if horizontal && paned.direction() == gtk::TextDirection::Rtl {
+        paned.start_child()
     } else {
-        (paned.width() as f32 / 2.0, position as f32)
-    };
-    let Some(point) = paned.compute_point(&ctx.pane_overlay, &gtk::graphene::Point::new(px, py))
-    else {
-        return;
-    };
-    let (_, width, _, _) = ctx.resize_hint.measure(gtk::Orientation::Horizontal, -1);
-    let (_, height, _, _) = ctx.resize_hint.measure(gtk::Orientation::Vertical, -1);
-    let divider = divider_extent(paned) as f32;
+        paned.end_child()
+    }?;
+    let bounds = adjacent.compute_bounds(overlay)?;
+    let (_, width, _, _) = hint.measure(gtk::Orientation::Horizontal, -1);
+    let (_, height, _, _) = hint.measure(gtk::Orientation::Vertical, -1);
     let gap = 8.0;
-    let x = if horizontal {
-        point.x() + divider + gap
+    let (x, y) = if horizontal {
+        (
+            bounds.x() + gap,
+            bounds.y() + (bounds.height() - height as f32) / 2.0,
+        )
     } else {
-        point.x() - width as f32 / 2.0
+        (
+            bounds.x() + (bounds.width() - width as f32) / 2.0,
+            bounds.y() + gap,
+        )
     };
-    let y = if horizontal {
-        point.y() - height as f32 / 2.0
-    } else {
-        point.y() + divider + gap
-    };
-    let max_x = (ctx.pane_overlay.width() - width).max(0);
-    let max_y = (ctx.pane_overlay.height() - height).max(0);
-    ctx.resize_hint
-        .set_margin_start((x.round() as i32).clamp(0, max_x));
-    ctx.resize_hint
-        .set_margin_top((y.round() as i32).clamp(0, max_y));
+    Some(gtk::gdk::Rectangle::new(
+        (x.round() as i32).clamp(0, (overlay.width() - width).max(0)),
+        (y.round() as i32).clamp(0, (overlay.height() - height).max(0)),
+        width,
+        height,
+    ))
 }
 
 /// The path from the root to the split holding `pane`.
@@ -6824,6 +6823,11 @@ impl Window {
         }
         present_attention(self);
         apply_sidebar_width(self);
+        // A pane can settle over several allocations after the pointer stops,
+        // especially when returning from the minimum terminal width.
+        if self.resize_hint.is_visible() {
+            show_divider_hint(self);
+        }
         if !self.state.borrow().session_ready || self.state.borrow().session_closing {
             if let Some(bells) = self.state.borrow().bells.clone() {
                 bells.poll();
@@ -7507,6 +7511,64 @@ mod tests {
             after,
             "a terminal drag does not move the divider"
         );
+        // Locate the handle from its children, independently of the mirrored
+        // position calculation used by the drag controller.
+        for direction in [gtk::TextDirection::Rtl, gtk::TextDirection::Ltr] {
+            split.set_direction(direction);
+            let rtl = direction == gtk::TextDirection::Rtl;
+            let right = if rtl {
+                split.start_child()
+            } else {
+                split.end_child()
+            }
+            .unwrap();
+            split.set_position(if rtl {
+                split.width() / 3
+            } else {
+                split.width() * 2 / 3
+            });
+            pump_for(Duration::from_millis(400));
+            let edge = right.compute_bounds(&window).unwrap();
+            let x = (edge.x() - divider_extent(&split) as f32 / 2.0 + sx as f32).round() as i32;
+            let y = (edge.y() + edge.height() / 2.0 + sy as f32).round() as i32;
+            let move_to = |x: i32| {
+                xdo(&["mousemove", "--window", &id, &x.to_string(), &y.to_string()]);
+            };
+            move_to(x);
+            xdo(&["mousedown", "1"]);
+            let overlay = &ctx.pane_overlay;
+            let end = overlay.compute_bounds(&window).unwrap();
+            let limit = (end.x() + end.width() + sx as f32) as i32 - 5;
+            for target in [x + 37, limit, x - 100] {
+                let before = right.compute_bounds(overlay).unwrap().x();
+                move_to(target);
+                pump_for(Duration::from_millis(300));
+                assert!(ctx.resize_hint.is_visible());
+                let hint = ctx.resize_hint.compute_bounds(overlay).unwrap();
+                let divider = right.compute_bounds(overlay).unwrap().x();
+                if target < x {
+                    assert!(divider < before, "the handle moved back from the edge");
+                } else {
+                    assert!(divider > before, "the handle followed the pointer right");
+                }
+                let expected = if target == limit {
+                    overlay.width() as f32 - hint.width()
+                } else {
+                    divider + 8.0
+                };
+                assert!(
+                    (hint.x() - expected).abs() <= 1.0,
+                    "{direction:?}: target {target}, divider {divider}, expected {expected}, hint {hint:?}, paned {:?}, position {}, overlay {}",
+                    split.compute_bounds(overlay), split.position(), overlay.width()
+                );
+                assert!(
+                    (hint.y() + hint.height() / 2.0 - overlay.height() as f32 / 2.0).abs() <= 1.0
+                );
+            }
+            xdo(&["mouseup", "1"]);
+            pump_for(Duration::from_millis(200));
+            assert!(!ctx.resize_hint.is_visible());
+        }
         // A rebuild while the press is still down must drop the hint and the
         // drag session instead of leaving them referring to a destroyed paned.
         let (dx, dy) = divider_point(&window, &split);
