@@ -124,6 +124,71 @@ fn the_decision_job_can_only_read_and_the_write_job_runs_no_checked_out_code() -
 }
 
 #[test]
+fn draft_dispatch_matches_both_tag_and_commit() -> Result<()> {
+    let shell = script(&workflow()?["jobs"]["tag"])?;
+    // Exercise the actual dispatch decision without GitHub credentials or a
+    // real tag. Missing filters leave the corresponding fixture field unbound.
+    let github = r#"
+        gh() {
+            case "$1 $2" in
+                "api repos/$GITHUB_REPOSITORY/compare/main...$SHA") echo identical ;;
+                "run list")
+                    [[ "$PREVIOUS_SHA" != unavailable ]] || return 42
+                    shift 2
+                    local branch="" commit=""
+                    while (( $# )); do
+                        case "$1" in
+                            --branch) branch="$2" ;;
+                            --commit) commit="$2" ;;
+                            --repo|--workflow|--json|--jq) ;;
+                            *) return 2 ;;
+                        esac
+                        shift 2
+                    done
+                    if [[ (-z "$branch" || "$branch" == "$PREVIOUS_TAG") &&
+                          (-z "$commit" || "$commit" == "$PREVIOUS_SHA") ]]; then
+                        echo 1
+                    else
+                        echo 0
+                    fi ;;
+                "workflow run")
+                    [[ "$*" == "workflow run release-draft.yml --repo $GITHUB_REPOSITORY --ref $TAG" ]] || return 3
+                    echo dispatched ;;
+                *) return 4 ;;
+            esac
+        }
+    "#;
+    let sha = "a".repeat(40);
+    let old = "b".repeat(40);
+    for (tag, previous, status, dispatches) in [
+        ("v1.0.0", old.as_str(), 0, 1),
+        ("v1.0.0", sha.as_str(), 0, 0),
+        ("v1.0.0-rc.1", sha.as_str(), 0, 1),
+        ("v1.0.0", "unavailable", 42, 0),
+    ] {
+        let output = std::process::Command::new("/bin/bash")
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .env("GITHUB_REPOSITORY", "fixture/repo")
+            .env("ACTION", "exists")
+            .env("TAG", "v1.0.0")
+            .env("SHA", &sha)
+            .env("PREVIOUS_TAG", tag)
+            .env("PREVIOUS_SHA", previous)
+            .args(["-c", &format!("{github}\n{shell}")])
+            .output()?;
+        assert_eq!(output.status.code(), Some(status), "{output:?}");
+        let stdout = String::from_utf8(output.stdout)?;
+        assert_eq!(
+            stdout.lines().filter(|line| *line == "dispatched").count(),
+            dispatches,
+            "{tag} at {previous}: {stdout}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn the_write_job_only_creates_the_decided_tag_and_starts_the_draft() -> Result<()> {
     let document = workflow()?;
     let tag = &document["jobs"]["tag"];
