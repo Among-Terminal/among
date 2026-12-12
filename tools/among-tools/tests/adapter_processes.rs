@@ -1,8 +1,6 @@
 //! Drive GitHub reads, writes and retry handling through a local gh executable.
 
-use among_tools::{
-    promotion::Destinations, promotion_destinations::GitHubRelease, storage, Result,
-};
+use among_tools::{promotion_destinations::GitHubRelease, storage, Result};
 use serde_json::{json, Value};
 use std::{
     ffi::OsString,

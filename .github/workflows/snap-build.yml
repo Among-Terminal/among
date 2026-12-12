@@ -151,7 +151,7 @@ jobs:
           mkdir snap-release
           cp "among_${SNAP_VERSION}_${BUILD_ARCH}.snap" "snap-release/$prefix.snap"
           sudo env AMONG_CHECK_ROOT="$AMONG_CHECK_ROOT" "$tool" package-source-delivery \
-            "snap-release/$prefix.snap" "$RUNNER_TEMP/original-source.tar" snap-native-audit \
+            "$PWD/snap-release/$prefix.snap" "$RUNNER_TEMP/original-source.tar" snap-native-audit \
             "$RUNNER_TEMP/snap-sources/native-sources" "$RUNNER_TEMP/snap-sources/apt-authentication" \
             "$SNAP_BUILD_ROOT/prime" "$builder" docs/source-delivery.md "$RUNNER_TEMP/delivery"
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/delivery" "$AMONG_CHECK_ROOT"

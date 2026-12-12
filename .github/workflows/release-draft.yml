@@ -20,8 +20,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # A manual start can name any ref, a push start can only name a tag, so the
-  # manual start has to prove here what the trigger proves by itself.
+  # A tag push can point to an unmerged commit just like a manual start.
   verify-ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -32,21 +31,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: A manual start needs a v* tag that main contains
+      - name: Require a release tag on a commit contained in main
         shell: bash
         run: |
           set -euo pipefail
           fail() { echo "release draft: $*" >&2; exit 1; }
           [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]] \
             || fail "expected a stable or release candidate tag"
-          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
-            echo "Started by a tag push; nothing more to verify here."
-            exit 0
-          fi
-          case "$GITHUB_REF" in
-            refs/tags/v?*) ;;
-            *) fail "a manual start must run on a v* tag, not on $GITHUB_REF" ;;
-          esac
           commit=$(git rev-parse "$GITHUB_REF^{commit}")
           [ "$commit" = "$GITHUB_SHA" ] || fail "$GITHUB_REF is $commit, the run started on $GITHUB_SHA"
           git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main \

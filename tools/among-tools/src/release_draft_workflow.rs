@@ -151,8 +151,7 @@ pub fn validate(document: &Value) -> Result<()> {
     let check = script(verify)?;
     for required in [
         "set -euo pipefail",
-        "!= workflow_dispatch",
-        "refs/tags/v?*) ;;",
+        r#"[[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]"#,
         "git rev-parse \"$GITHUB_REF^{commit}\"",
         "[ \"$commit\" = \"$GITHUB_SHA\" ]",
         "git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main",

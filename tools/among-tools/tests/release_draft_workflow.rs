@@ -15,6 +15,7 @@ use std::{
 
 #[path = "support/executable.rs"]
 mod executable;
+mod release_fixture;
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -39,23 +40,53 @@ fn only_stable_and_candidate_tags_reach_package_jobs() -> Result<()> {
     let script = workflow["jobs"]["verify-ref"]["steps"][1]["run"]
         .as_str()
         .ok_or("missing release ref check")?;
-    for (reference, accepted) in [
-        ("refs/tags/v1.2.3", true),
-        ("refs/tags/v1.2.3-rc.12", true),
-        ("refs/tags/v1.2.3-rc.0", false),
-        ("refs/tags/v1.2.3-rc.1.extra", false),
-        ("refs/tags/v1.2.3-beta.1", false),
-        ("refs/tags/vtest", false),
-        ("refs/heads/v1.2.3", false),
-    ] {
-        let output = Command::new("bash")
-            .args(["-c", script])
-            .env_clear()
-            .env("GITHUB_EVENT_NAME", "push")
-            .env("GITHUB_REF", reference)
-            .output()?;
-        assert_eq!(output.status.success(), accepted, "{reference}");
+    use release_fixture::{empty_commit, git};
+    let root = release_fixture::repository("1.2.3", "1.2.3")?;
+    let released = git(&root, &["rev-parse", "HEAD"])?;
+    let main = empty_commit(&root, "advance main")?;
+    git(&root, &["update-ref", "refs/remotes/origin/main", &main])?;
+    git(&root, &["tag", "-a", "v1.2.4-rc.12", "-m", "candidate"])?;
+    git(&root, &["switch", "-c", "experiment"])?;
+    let unmerged = empty_commit(&root, "experimental build")?;
+    git(&root, &["tag", "v1.2.5"])?;
+    let invalid = [
+        "refs/tags/v1.2.3-rc.0",
+        "refs/tags/v1.2.3-rc.1.extra",
+        "refs/tags/v1.2.3-beta.1",
+        "refs/tags/vtest",
+        "refs/heads/v1.2.3",
+    ];
+    for reference in invalid {
+        git(&root, &["update-ref", reference, &main])?;
     }
+    for event in ["push", "workflow_dispatch"] {
+        for (reference, sha, accepted) in [
+            ("refs/tags/v1.2.3", &released, true),
+            ("refs/tags/v1.2.4-rc.12", &main, true),
+            ("refs/tags/v1.2.3", &main, false),
+            ("refs/tags/v1.2.5", &unmerged, false),
+        ]
+        .into_iter()
+        .chain(invalid.map(|reference| (reference, &main, false)))
+        {
+            let output = Command::new("bash")
+                .args(["-c", script])
+                .current_dir(&root)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("GITHUB_EVENT_NAME", event)
+                .env("GITHUB_SHA", sha)
+                .env("GITHUB_REF", reference)
+                .output()?;
+            assert_eq!(
+                output.status.success(),
+                accepted,
+                "{event} {reference} {sha}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+    fs::remove_dir_all(root)?;
     Ok(())
 }
 

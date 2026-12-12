@@ -163,8 +163,7 @@ owner publishes the draft.
    job (no checkout) creates the tag with the repository token and starts
    `release-draft.yml` on it by `workflow_dispatch`. A tag made with the
    repository token starts no `push` workflow, which is why the draft is
-   started explicitly. The draft workflow's `verify-ref` job refuses a manual
-   start unless the ref is a `v*` tag whose commit `main` contains.
+   started explicitly. Both triggers use the same tag checks (section 5).
 8. **Publish by hand** after downloading and verifying the draft (section 5).
 
 The workflow uses job-level permissions (`contents: write`, `actions: write`)
@@ -234,8 +233,9 @@ release and changes after publication, section 5).
 
 Pushing a `v*` tag, or starting the workflow by hand on a `v*` tag as
 `release-tag.yml` does (section 4a), runs `.github/workflows/release-draft.yml`.
-A manual start first passes the `verify-ref` job, which fails unless the ref is a
-`v*` tag and its commit is contained in `main`. In one run it
+For both triggers, `verify-ref` requires a stable or candidate tag that
+still points to the triggering commit. That commit must be reachable from
+`main`. Once the check passes, the workflow
 calls `deb-release.yml`, `rpm-release.yml`, `appimage-release.yml` and `snap-build.yml`, which
 build and install-check every package for amd64 and arm64. Only if all of their
 jobs pass does it fill the tag's GitHub Release draft; any failure leaves
@@ -244,7 +244,7 @@ run only when called this way.
 
 | Job | Token | Does |
 |---|---|---|
-| `verify-ref` | `contents: read` | requires a stable or candidate tag for every run. Manual starts also verify the tag commit and its ancestry on `main` |
+| `verify-ref` | `contents: read` | checks the tag, commit and ancestry on `main` for every run |
 | `deb`, `rpm`, `appimage`, `snap` | `contents: read` | build and installed checks, after `verify-ref` |
 | `assemble` | `contents: read` | `among-tools stage-release-assets`: selects, binds and checksums the files; `among-tools release-notes`: renders the description |
 | `draft` | `contents: write` | creates or reconciles the draft, uploads, verifies; runs nothing it downloaded |

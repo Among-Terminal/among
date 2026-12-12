@@ -1,6 +1,4 @@
-use among_tools::{
-    promotion::Destinations, promotion_destinations as destinations, storage, Result,
-};
+use among_tools::{promotion_destinations as destinations, storage, Result};
 use std::{fs, path::Path};
 
 fn workspace() -> Result<std::path::PathBuf> {
@@ -81,29 +79,6 @@ fn an_unsupported_architecture_is_refused_before_the_file_is_hashed_or_uploaded(
             "{unsupported:?} was treated as a supported Store architecture"
         );
     }
-    Ok(())
-}
-
-/// The GitHub adapter must never be able to act as the Snap Store: the Store
-/// path is where a digest is compared, and skipping it would let a release
-/// reach users through an unverified route.
-#[test]
-fn the_github_adapter_is_not_treated_as_a_store_destination() -> Result<()> {
-    let root = workspace()?;
-    if std::env::var_os("GH_TOKEN").is_none() {
-        fs::remove_dir_all(root)?;
-        return Ok(());
-    }
-    let mut adapter = destinations::GitHubRelease::new("fixture/among", &root)?;
-    let snap = root.join("among.snap");
-    fs::write(&snap, b"synthetic")?;
-    assert!(
-        adapter
-            .ensure(&snap, "0.1.0", "latest/stable", "amd64")
-            .is_err(),
-        "GitHub adapter pretended to be the Snap Store"
-    );
-    fs::remove_dir_all(root)?;
     Ok(())
 }
 

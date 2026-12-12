@@ -126,7 +126,7 @@ fn snap_inputs_are_published_only_after_their_producer_succeeds() -> Result<()> 
     for required in [
         "prepare-stable-build",
         "source-snapshot .",
-        "package-source-delivery",
+        "package-source-delivery \\\n  \"$PWD/snap-release/$prefix.snap\"",
         "check-source-delivery",
         "SHA256SUMS",
         "build-record.json",

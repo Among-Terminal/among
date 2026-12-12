@@ -91,6 +91,56 @@ fn no_stable_promotion_path_mentions_the_edge_channel() -> Result<()> {
     Ok(())
 }
 
+fn publication_in(value: &Value) -> Option<&str> {
+    match value {
+        Value::Mapping(map) => map
+            .iter()
+            .find_map(|(key, value)| publication_in(key).or_else(|| publication_in(value))),
+        Value::Sequence(items) => items.iter().find_map(publication_in),
+        Value::String(text) => {
+            let command = text
+                .lines()
+                .filter(|line| !line.trim_start().starts_with('#'))
+                .flat_map(str::split_whitespace)
+                .collect::<Vec<_>>()
+                .join(" ");
+            [
+                "release-promotion",
+                "rehearse-stable-promotion",
+                "snapcraft upload",
+                "snapcraft release",
+                "SNAPCRAFT_STORE_CREDENTIALS",
+            ]
+            .iter()
+            .any(|name| command.contains(name))
+            .then_some(text)
+        }
+        Value::Tagged(tag) => publication_in(&tag.value),
+        _ => None,
+    }
+}
+
+#[test]
+fn publication_check_reads_folded_commands_and_ignores_comments() -> Result<()> {
+    for (yaml, forbidden) in [
+        (
+            "# snapcraft upload\nrun: |\n  # snapcraft release\n  true",
+            false,
+        ),
+        ("run: >\n  snapcraft\n  upload package.snap", true),
+        ("run: snapcraft   release package", true),
+        ("env: {SNAPCRAFT_STORE_CREDENTIALS: secret}", true),
+        ("run: among-tools rehearse-stable-promotion", true),
+    ] {
+        assert_eq!(
+            publication_in(&serde_yaml_ng::from_str(yaml)?).is_some(),
+            forbidden,
+            "{yaml}"
+        );
+    }
+    Ok(())
+}
+
 /// Publication helpers that exist offline are not publication.
 ///
 /// The repository keeps offline rehearsal tools that name channels and
@@ -102,24 +152,15 @@ fn offline_rehearsal_tools_are_not_invoked_by_any_workflow() -> Result<()> {
     let mut invocations = Vec::new();
     for entry in fs::read_dir(&directory)? {
         let path = entry?.path();
-        if path.extension().is_none_or(|extension| extension != "yml") {
+        if !matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("yml" | "yaml")
+        ) {
             continue;
         }
         let text = fs::read_to_string(&path)?;
-        for (index, line) in text.lines().enumerate() {
-            // Keep the retired publisher and direct Store writes out of CI.
-            if [
-                "release-promotion",
-                "rehearse-stable-promotion",
-                "snapcraft upload",
-                "snapcraft release",
-                "SNAPCRAFT_STORE_CREDENTIALS",
-            ]
-            .iter()
-            .any(|name| line.contains(name))
-            {
-                invocations.push(format!("{}:{}: {}", path.display(), index + 1, line.trim()));
-            }
+        if let Some(command) = publication_in(&serde_yaml_ng::from_str(&text)?) {
+            invocations.push(format!("{}: {}", path.display(), command.trim()));
         }
     }
     assert!(

@@ -1,10 +1,6 @@
 //! GitHub release adapter. Credentials never appear in command arguments or logs.
 
-use crate::{
-    process::OwnedProcess,
-    promotion::{Destinations, Group},
-    storage, Result,
-};
+use crate::{process::OwnedProcess, promotion::Group, storage, Result};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -120,6 +116,13 @@ fn credential(name: &str) -> Result<String> {
 }
 
 /// GitHub release adapter driven through the supported `gh` CLI.
+///
+/// A GitHub release alone cannot satisfy the multi-destination promotion policy.
+/// ```compile_fail,E0277
+/// use among_tools::{promotion::Destinations, promotion_destinations::GitHubRelease};
+/// fn require_all<T: Destinations>() {}
+/// require_all::<GitHubRelease>();
+/// ```
 pub struct GitHubRelease {
     repository: String,
     workdir: PathBuf,
@@ -297,8 +300,8 @@ impl GitHubRelease {
     }
 }
 
-impl Destinations for GitHubRelease {
-    fn latest_stable(&mut self) -> Result<Option<Value>> {
+impl GitHubRelease {
+    pub fn latest_stable(&mut self) -> Result<Option<Value>> {
         // A repository with no published release yet has no previous version; that is
         // the normal first-publication state.
         let Some(release) = self.latest_release()? else {
@@ -313,7 +316,7 @@ impl Destinations for GitHubRelease {
             .map(|body| body["record"].clone()))
     }
 
-    fn record(&mut self, tag: &str) -> Result<Option<Value>> {
+    pub fn record(&mut self, tag: &str) -> Result<Option<Value>> {
         // A tag with no release yet is an expected state, not a failure: the
         // first publication must be able to create it.
         let Some(release) = self.release(tag)? else {
@@ -325,7 +328,7 @@ impl Destinations for GitHubRelease {
             .map(|body| body["record"].clone()))
     }
 
-    fn prepare(&mut self, record: &Value, assets: &BTreeMap<String, PathBuf>) -> Result<()> {
+    pub fn prepare(&mut self, record: &Value, assets: &BTreeMap<String, PathBuf>) -> Result<()> {
         let nightly = record["mode"] == "nightly";
         let tag = record["tag"]
             .as_str()
@@ -448,7 +451,7 @@ impl Destinations for GitHubRelease {
         Ok(())
     }
 
-    fn publish(&mut self, record: &Value) -> Result<()> {
+    pub fn publish(&mut self, record: &Value) -> Result<()> {
         let tag = record["tag"]
             .as_str()
             .ok_or("promotion record has no tag")?;
@@ -484,7 +487,7 @@ impl Destinations for GitHubRelease {
         Ok(())
     }
 
-    fn marker(&mut self) -> Result<Option<Value>> {
+    pub fn marker(&mut self) -> Result<Option<Value>> {
         // The rolling release carries the same `{"state","record"}` body, but
         // with state "complete" only once every destination succeeded. A body
         // left in the "rolling" state by an interrupted run is not a success
@@ -497,7 +500,7 @@ impl Destinations for GitHubRelease {
         Ok(success_marker(&release))
     }
 
-    fn roll(&mut self, record: &Value, assets: &BTreeMap<String, PathBuf>) -> Result<()> {
+    pub fn roll(&mut self, record: &Value, assets: &BTreeMap<String, PathBuf>) -> Result<()> {
         let source = record["source_sha"]
             .as_str()
             .ok_or("nightly record has no source")?;
@@ -602,16 +605,6 @@ impl Destinations for GitHubRelease {
         let _ = fs::remove_file(&pending);
         let _ = fs::remove_file(&complete);
         result
-    }
-
-    fn ensure(
-        &mut self,
-        _path: &Path,
-        _version: &str,
-        _channel: &str,
-        _architecture: &str,
-    ) -> Result<()> {
-        Err("GitHub release is not a Snap Store destination".into())
     }
 }
 
