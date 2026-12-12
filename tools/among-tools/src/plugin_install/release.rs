@@ -982,9 +982,8 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    fn fixture() -> Result<PathBuf> {
-        let root = crate::scratch::root()?;
-        storage::private_directory(&root, "fetch-diagnostic")
+    fn fixture() -> Result<storage::TemporaryDirectory> {
+        storage::TemporaryDirectory::fixture("fetch-diagnostic")
     }
 
     fn fake_curl(root: &Path, body: &str) -> Result<PathBuf> {

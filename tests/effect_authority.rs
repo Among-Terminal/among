@@ -26,6 +26,7 @@ fn owner() -> Owner {
 }
 fn evidence(name: &str) -> PathBuf {
     let root = std::env::var_os("AMONG_CHECK_ROOT")
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/effect-authority-evidence")

@@ -289,6 +289,5 @@ pane_cwds=[\"1:/home/dev/project|file:///home/dev/project\", \
         assert!(same_directory(&spelled, &directory));
         assert!(same_directory("/tmp/../tmp", Path::new("/tmp")));
         assert!(!same_directory("/tmp", Path::new("/var")));
-        let _ = fs::create_dir_all(&directory);
     }
 }

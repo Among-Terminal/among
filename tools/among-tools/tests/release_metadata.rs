@@ -7,8 +7,7 @@ const DESKTOP:&str="[Desktop Entry]\nName=Among Terminal\nExec=among\nIcon=com.g
 #[test]
 fn actual_package_metainfo_cli_writes_rc_notes_and_refuses_mismatched_source() -> Result<()> {
     use std::{fs, process::Command};
-    let base =
-        among_tools::storage::private_directory(&std::env::temp_dir(), "among-metainfo-cli")?;
+    let base = among_tools::storage::TemporaryDirectory::new("among-metainfo-cli")?;
     let source = base.join("source.xml");
     let output = base.join("packaged.xml");
     fs::write(&source, XML)?;

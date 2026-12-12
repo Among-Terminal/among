@@ -792,27 +792,30 @@ impl PluginHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin::FixtureRoot;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     const KEY: &str = "github:12/sample";
 
     struct Fixture {
         host: PluginHost,
-        root: PathBuf,
+        root: FixtureRoot,
         package: PathBuf,
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
             self.host.shutdown();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(4);
             while !self.host.is_stopped() && Instant::now() < deadline {
                 self.host.poll();
                 std::thread::sleep(Duration::from_millis(2));
             }
-            if self.host.is_stopped() {
-                let _ = std::fs::remove_dir_all(&self.root);
+            if !self.host.is_stopped() {
+                // A child may still use the package. Keep it for diagnosis.
+                self.root.temporary = false;
+                if !std::thread::panicking() {
+                    panic!("plugin did not stop, retained {:?}", self.root.path);
+                }
             }
         }
     }
@@ -852,16 +855,9 @@ mod tests {
         grants: Option<&[&str]>,
         alter: impl FnOnce(&mut Value),
     ) -> Fixture {
-        let root = std::env::var_os("AMONG_CHECK_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir().join("opencode"))
-            .join(format!(
-                "managed-runtime-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-        let mut receipt = inventory::tests::fixture(&root);
-        let package = receipt.package_path(&root);
+        let root = FixtureRoot::new("managed-runtime");
+        let mut receipt = inventory::tests::fixture(&root.path);
+        let package = receipt.package_path(&root.path);
         let executable = std::env::current_exe()
             .unwrap()
             .parent()
@@ -890,11 +886,11 @@ mod tests {
         std::fs::write(package.join("among-plugin.json"), &bytes).unwrap();
         receipt.manifest_sha256 = inventory::checksum(bytes.as_bytes()).unwrap();
         std::fs::write(
-            root.join("installed.json"),
+            root.path.join("installed.json"),
             json!({"version":1,"installations":[receipt]}).to_string(),
         )
         .unwrap();
-        let entry = inventory::read(&root).unwrap().remove(0);
+        let entry = inventory::read(&root.path).unwrap().remove(0);
         let local=grants.map(|features|json!({"enabled":true,"review":{"owner":"example","repository":"sample","features":features}}));
         let mut host = PluginHost::new();
         host.update_context(
@@ -1044,7 +1040,7 @@ mod tests {
         for replacement in [None, Some(b"invalid manifest".as_slice())] {
             let mut fixture = fixture("managed-echo", &[], None);
             let manifest = fixture.package.join("among-plugin.json");
-            let unrelated = fixture.root.join("unrelated-user-settings");
+            let unrelated = fixture.root.path.join("unrelated-user-settings");
             std::fs::write(&unrelated, b"preserve unrelated data").unwrap();
             match replacement {
                 None => std::fs::remove_file(&manifest).unwrap(),

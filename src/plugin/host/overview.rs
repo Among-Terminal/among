@@ -184,9 +184,8 @@ mod tests {
 
     #[test]
     fn inventory_keeps_same_name_origins_missing_and_invalid_entries_without_execution() {
-        let root = std::env::temp_dir()
-            .join("opencode")
-            .join(format!("among-overview-{}", glib::uuid_string_random()));
+        let root =
+            std::env::temp_dir().join(format!("among-overview-{}", glib::uuid_string_random()));
         let mut host = PluginHost::new();
         host.register_fixture(PluginSpec {
             name: "github:12/missing".into(),

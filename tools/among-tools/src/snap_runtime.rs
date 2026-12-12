@@ -21,7 +21,7 @@ pub fn snap_metadata(snap: &Path) -> Result<Value> {
     if !snap.symlink_metadata()?.file_type().is_file() {
         return Err("Snap artifact must be a regular file".into());
     }
-    let base = crate::storage::private_directory(&std::env::temp_dir(), "among-snap-metadata")?;
+    let base = storage::TemporaryDirectory::new("among-snap-metadata")?;
     let metadata = base.join("snap.yaml");
     let errors = fs::File::create(base.join("snap.yaml.stderr"))?;
     let env = BTreeMap::from([

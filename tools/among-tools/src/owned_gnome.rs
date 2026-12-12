@@ -597,7 +597,7 @@ mod tests {
 
     #[test]
     fn a_real_owned_timeout_retains_its_original_error_and_evidence_path() -> Result<()> {
-        let base = storage::private_directory(&crate::scratch::root()?, "gnome-timeout-unit")?;
+        let base = storage::TemporaryDirectory::fixture("gnome-timeout-unit")?;
         let log = File::create(base.join("child.log"))?;
         let env = BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]);
         let mut child =
@@ -608,7 +608,6 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("owned process timed out; its process group was stopped"));
         assert!(message.contains(&format!("evidence: {}", base.display())));
-        fs::remove_dir_all(base)?;
         Ok(())
     }
 }

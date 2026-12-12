@@ -23,4 +23,43 @@ pub mod sandbox;
 pub mod schema;
 mod transport;
 
+#[cfg(test)]
+pub(crate) fn fixture_evidence() -> Option<std::path::PathBuf> {
+    std::env::var_os("AMONG_CHECK_ROOT")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+#[cfg(test)]
+pub(crate) struct FixtureRoot {
+    path: std::path::PathBuf,
+    temporary: bool,
+}
+
+#[cfg(test)]
+impl FixtureRoot {
+    fn new(prefix: &str) -> Self {
+        use std::os::unix::fs::DirBuilderExt;
+        let evidence = fixture_evidence();
+        let temporary = evidence.is_none();
+        let base = evidence.unwrap_or_else(std::env::temp_dir);
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join(format!("{prefix}-{}", glib::uuid_string_random()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        Self { path, temporary }
+    }
+}
+
+#[cfg(test)]
+impl Drop for FixtureRoot {
+    fn drop(&mut self) {
+        if self.temporary {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
 pub use protocol::{Context, EventKind, IncomingSummary, TerminalInfo};
