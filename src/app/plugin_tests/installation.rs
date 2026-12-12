@@ -1796,6 +1796,7 @@ fn button(root: &impl IsA<gtk::Widget>, label: &str) -> gtk::Button {
         .clone()
 }
 
+#[track_caller]
 fn press(button: &gtk::Button) {
     wait_for(
         || button.is_mapped() && button.is_sensitive(),
@@ -2363,7 +2364,12 @@ fn repository_inspection_is_inert_then_cancellable_while_terminal_input_continue
                     xdo(&["getwindowfocus"])
                 );
             }
-            proof.exists()
+            // Shell redirection creates the file before printf writes the proof.
+            match std::fs::read(&proof) {
+                Ok(bytes) => bytes == b"inspected",
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => panic!("cannot read {}: {error}", proof.display()),
+            }
         },
         Duration::from_secs(2),
     );
