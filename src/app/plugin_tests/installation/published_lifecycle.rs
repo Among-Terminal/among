@@ -888,6 +888,7 @@ pub(super) fn run() {
     input_proof(&ctx, &terminal, &pty, "after-disable");
     let saved_disabled = std::fs::read(&config).unwrap();
     for plugin in &catalogue.plugins {
+        let key = format!("github:1431055733/{}", plugin.id);
         let row = manager_row(&preferences, &plugin.versions[0].manifest.name);
         focus(&preferences);
         press(&named_button(&row, "plugin-info"));
@@ -902,21 +903,22 @@ pub(super) fn run() {
             Duration::from_secs(3),
         );
         focus(&details);
-        press(&button(&details, "Uninstall"));
+        press(&plugin_page_button(&details, &key, "Uninstall"));
         wait_for(
             || details.visible_dialog().is_some(),
             Duration::from_secs(2),
         );
-        press(&button(&details.visible_dialog().unwrap(), "Cancel"));
+        let confirmation = details.visible_dialog().unwrap();
+        press(&button(&confirmation, "Cancel"));
         wait_for(
-            || details.visible_dialog().is_none(),
+            || details.visible_dialog().is_none() && !confirmation.is_mapped(),
             Duration::from_secs(2),
         );
         assert!(crate::plugin::inventory::read(&root)
             .unwrap()
             .iter()
             .any(|entry| entry.receipt.plugin_id == plugin.id));
-        press(&button(&details, "Uninstall"));
+        press(&plugin_page_button(&details, &key, "Uninstall"));
         wait_for(
             || details.visible_dialog().is_some(),
             Duration::from_secs(2),
