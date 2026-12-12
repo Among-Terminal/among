@@ -1,26 +1,26 @@
 {
   "schema": 1,
-  "tag": "v0.1.1",
+  "tag": "v0.2.0",
   "packages": {
     "debian13-amd64": {
       "asset": "among-terminal-debian13-amd64.deb",
-      "sha256": "2f742ffca0fe897cfd49d740390f073ad8d87182402595af982dbe2733694c68",
-      "version": "0.1.1-1~debian13"
+      "sha256": "cc582058dcd57bb3d025c19a9f71a5737e36da6f9968cc3cd9bd210a90f071a1",
+      "version": "0.2.0-1~debian13"
     },
     "debian13-arm64": {
       "asset": "among-terminal-debian13-arm64.deb",
-      "sha256": "9ead8f74a4d819891115f9ed38d420146beed52414e1f97ee58bc0f070b73450",
-      "version": "0.1.1-1~debian13"
+      "sha256": "f13cb3d561a7da6657a3d7fbbfbc817ff7ac8e13a7bb87a3ef1f5999b1a89e75",
+      "version": "0.2.0-1~debian13"
     },
     "ubuntu24.04-amd64": {
       "asset": "among-terminal-ubuntu24.04-amd64.deb",
-      "sha256": "5f48cd24b835ce4cfb932722793b2cfbcc5bd88aba887d766f0f5764b58fe57b",
-      "version": "0.1.1-1~ubuntu24.04"
+      "sha256": "caff80159fd7d15978c17fcdd36c470b8b434e614d3802eeb16dc2bbe87db64b",
+      "version": "0.2.0-1~ubuntu24.04"
     },
     "ubuntu24.04-arm64": {
       "asset": "among-terminal-ubuntu24.04-arm64.deb",
-      "sha256": "527346492ef294e4e2d7b755db8ebc33ab65073886aff43f61588eaf5dc25e36",
-      "version": "0.1.1-1~ubuntu24.04"
+      "sha256": "45da5d9c00109c1b0c6f4bcba18d5ed922516e35b5f7d1e0c8e549510a9291d6",
+      "version": "0.2.0-1~ubuntu24.04"
     }
   }
 }
