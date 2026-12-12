@@ -240,7 +240,9 @@ The ignored tests
 `app::tests::double_click_on_a_divider_centres_the_split` drive real pointer
 events. Both need an owned X11 session with `xdotool`: each looks up the native
 window by PID and title before sending input, while the live widget allocation
-only supplies the coordinates inside that window. `among-tools check-live-resize`
+only supplies the coordinates inside that window. The drag test also checks
+the hint against the visible pane boundary in both text directions as the
+pointer moves to the right edge and back. `among-tools check-live-resize`
 keeps its keyboard step and is not used for the pointer path.
 
 The ignored test
