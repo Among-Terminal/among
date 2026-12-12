@@ -376,8 +376,9 @@ Refusals, each with its reason in the run log:
 - a tag that already exists at another commit (a tag never moves);
 - a commit that `main` does not contain, or that is not a release commit.
 
-Repeating a run for a tag that already exists at the same commit is accepted and
-only makes sure its draft started, so a failed dispatch can be re-run. After a
+Repeating a run for a tag that already exists at the same commit is accepted.
+Only a draft run for both that tag and that commit prevents another dispatch.
+A run left by a deleted tag on an older commit does not count. After a
 fix, prepare a new release pull request, merge it and tag `rc.N+1` on its
 release commit; the stable tag then goes on the commit of the candidate the
 owner accepted.
