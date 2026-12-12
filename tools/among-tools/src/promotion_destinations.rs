@@ -1,15 +1,6 @@
-//! Concrete publication destinations.
-//!
-//! Both adapters fail closed. A missing or malformed credential, an unexpected
-//! endpoint override, or an unverifiable remote identity stops the promotion
-//! instead of degrading it. No credential-bearing output is ever placed in an
-//! error, a log or a command line.
+//! GitHub release adapter. Credentials never appear in command arguments or logs.
 
-use crate::{
-    process::OwnedProcess,
-    promotion::{Destinations, Group},
-    sha3, storage, Result,
-};
+use crate::{process::OwnedProcess, promotion::Group, storage, Result};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -17,14 +8,6 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-
-/// Environment overrides that would point a public promotion at a destination
-/// other than the real one. Their presence is a refusal, not a preference.
-pub const FORBIDDEN_ENVIRONMENT: [&str; 3] = [
-    "STORE_DASHBOARD_URL",
-    "STORE_UPLOAD_URL",
-    "SNAPCRAFT_STORE_AUTH",
-];
 
 /// `owner/name`, nothing that could be interpreted as an option or a path.
 ///
@@ -59,14 +42,6 @@ pub fn require_credential(value: Option<String>, name: &str) -> Result<String> {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .ok_or_else(|| format!("protected {name} credential is unavailable").into())
-}
-
-/// Refuse when any endpoint override is in play.
-pub fn reject_named_overrides(present: &[&str]) -> Result<()> {
-    match present.first() {
-        Some(name) => Err(format!("{name} override is not permitted for public promotion").into()),
-        None => Ok(()),
-    }
 }
 
 /// Whether a failure means "this does not exist" rather than "this could not be
@@ -136,32 +111,18 @@ fn github_environment() -> Result<BTreeMap<String, String>> {
     )]))
 }
 
-/// The environment a Store call runs with.
-///
-/// The exported credential is passed unchanged in `SNAPCRAFT_STORE_CREDENTIALS`,
-/// which is how `snapcraft` reads it; it never becomes an argument or an error
-/// message.
-fn store_environment() -> Result<BTreeMap<String, String>> {
-    Ok(BTreeMap::from([(
-        "SNAPCRAFT_STORE_CREDENTIALS".to_string(),
-        credential("SNAPCRAFT_STORE_CREDENTIALS")?,
-    )]))
-}
-
 fn credential(name: &str) -> Result<String> {
     require_credential(std::env::var(name).ok(), name)
 }
 
-fn reject_overrides() -> Result<()> {
-    let present = FORBIDDEN_ENVIRONMENT
-        .iter()
-        .copied()
-        .filter(|name| std::env::var_os(name).is_some())
-        .collect::<Vec<_>>();
-    reject_named_overrides(&present)
-}
-
 /// GitHub release adapter driven through the supported `gh` CLI.
+///
+/// A GitHub release alone cannot satisfy the multi-destination promotion policy.
+/// ```compile_fail,E0277
+/// use among_tools::{promotion::Destinations, promotion_destinations::GitHubRelease};
+/// fn require_all<T: Destinations>() {}
+/// require_all::<GitHubRelease>();
+/// ```
 pub struct GitHubRelease {
     repository: String,
     workdir: PathBuf,
@@ -181,8 +142,6 @@ const NIGHTLY: &str = "nightly";
 /// Absolute system paths. Publication commands are never resolved through
 /// PATH, so nothing earlier in a release job's PATH can stand in for them.
 const SYSTEM_GH: &str = "/usr/bin/gh";
-const SYSTEM_CURL: &str = "/usr/bin/curl";
-const SYSTEM_SNAPCRAFT: &str = "/usr/bin/snapcraft";
 
 /// The record a published rolling release proves, if any.
 ///
@@ -341,8 +300,8 @@ impl GitHubRelease {
     }
 }
 
-impl Destinations for GitHubRelease {
-    fn latest_stable(&mut self) -> Result<Option<Value>> {
+impl GitHubRelease {
+    pub fn latest_stable(&mut self) -> Result<Option<Value>> {
         // A repository with no published release yet has no previous version; that is
         // the normal first-publication state.
         let Some(release) = self.latest_release()? else {
@@ -357,7 +316,7 @@ impl Destinations for GitHubRelease {
             .map(|body| body["record"].clone()))
     }
 
-    fn record(&mut self, tag: &str) -> Result<Option<Value>> {
+    pub fn record(&mut self, tag: &str) -> Result<Option<Value>> {
         // A tag with no release yet is an expected state, not a failure: the
         // first publication must be able to create it.
         let Some(release) = self.release(tag)? else {
@@ -369,7 +328,7 @@ impl Destinations for GitHubRelease {
             .map(|body| body["record"].clone()))
     }
 
-    fn prepare(&mut self, record: &Value, assets: &BTreeMap<String, PathBuf>) -> Result<()> {
+    pub fn prepare(&mut self, record: &Value, assets: &BTreeMap<String, PathBuf>) -> Result<()> {
         let nightly = record["mode"] == "nightly";
         let tag = record["tag"]
             .as_str()
@@ -492,7 +451,7 @@ impl Destinations for GitHubRelease {
         Ok(())
     }
 
-    fn publish(&mut self, record: &Value) -> Result<()> {
+    pub fn publish(&mut self, record: &Value) -> Result<()> {
         let tag = record["tag"]
             .as_str()
             .ok_or("promotion record has no tag")?;
@@ -528,7 +487,7 @@ impl Destinations for GitHubRelease {
         Ok(())
     }
 
-    fn marker(&mut self) -> Result<Option<Value>> {
+    pub fn marker(&mut self) -> Result<Option<Value>> {
         // The rolling release carries the same `{"state","record"}` body, but
         // with state "complete" only once every destination succeeded. A body
         // left in the "rolling" state by an interrupted run is not a success
@@ -541,7 +500,7 @@ impl Destinations for GitHubRelease {
         Ok(success_marker(&release))
     }
 
-    fn roll(&mut self, record: &Value, assets: &BTreeMap<String, PathBuf>) -> Result<()> {
+    pub fn roll(&mut self, record: &Value, assets: &BTreeMap<String, PathBuf>) -> Result<()> {
         let source = record["source_sha"]
             .as_str()
             .ok_or("nightly record has no source")?;
@@ -647,266 +606,9 @@ impl Destinations for GitHubRelease {
         let _ = fs::remove_file(&complete);
         result
     }
-
-    fn ensure(
-        &mut self,
-        _path: &Path,
-        _version: &str,
-        _channel: &str,
-        _architecture: &str,
-    ) -> Result<()> {
-        Err("GitHub release is not a Snap Store destination".into())
-    }
 }
 
-/// Snap Store adapter.
-///
-/// The digest is the authority: the revision the Store serves must carry the
-/// SHA3-384 of the exact bytes that were uploaded. Selecting a revision by
-/// version and architecture alone, or trusting that an upload succeeded, would
-/// let a different revision take the channel.
-pub struct SnapStore {
-    workdir: PathBuf,
-    credentials: String,
-    /// The `curl` executable used for the documented Store API reads.
-    curl: PathBuf,
-    /// The `snapcraft` executable used for upload and release.
-    snapcraft: PathBuf,
-}
-
-/// The Store name being promoted.
-const SNAP: &str = "among";
-
-/// A credential file that exists only as long as this value does.
-struct CredentialFile(PathBuf);
-
-impl Drop for CredentialFile {
-    fn drop(&mut self) {
-        // Nothing to report from a destructor; a file already gone is the
-        // state this guard exists to reach.
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-/// Revisions that carry this version and this architecture.
-pub fn matching_revisions(metadata: &Value, version: &str, architecture: &str) -> Vec<Value> {
-    metadata["revisions"]
-        .as_array()
-        .map(|revisions| {
-            revisions
-                .iter()
-                .filter(|revision| {
-                    revision["version"] == version
-                        && revision["architectures"]
-                            .as_array()
-                            .is_some_and(|architectures| {
-                                architectures.iter().any(|value| value == architecture)
-                            })
-                })
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Whether the channel map shows this exact channel/architecture/revision.
-///
-/// The triple is matched rather than the revision alone: the same revision can
-/// be released to `latest/stable` on one architecture while `latest/stable` on
-/// another architecture still points at an older build.
-pub fn channel_is(metadata: &Value, channel: &str, architecture: &str, revision: u64) -> bool {
-    metadata["channel-map"].as_array().is_some_and(|rows| {
-        rows.iter().any(|row| {
-            row["channel"] == channel
-                && row["architecture"] == architecture
-                && row["revision"].as_u64() == Some(revision)
-        })
-    })
-}
-
-impl SnapStore {
-    pub fn new(workdir: &Path) -> Result<Self> {
-        credential("SNAPCRAFT_STORE_CREDENTIALS")?;
-        reject_overrides()?;
-        // The variable holds the exported credential itself, as `snapcraft`
-        // reads it, not a path to it. Its contents never appear in an
-        // argument, an error or a log.
-        let credentials = std::env::var("SNAPCRAFT_STORE_CREDENTIALS")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or("scoped expiring Store credential is unavailable")?;
-        // A credential the API reads cannot use must be refused here, before
-        // any destination is written, not after GitHub already published.
-        crate::store_credentials::authorization(&credentials)?;
-        Ok(Self {
-            workdir: workdir.to_path_buf(),
-            credentials,
-            curl: PathBuf::from(SYSTEM_CURL),
-            snapcraft: PathBuf::from(SYSTEM_SNAPCRAFT),
-        })
-    }
-
-    /// Drive different Store executables. For tests that need stand-ins.
-    pub fn using_programs(mut self, curl: &Path, snapcraft: &Path) -> Self {
-        self.curl = curl.to_path_buf();
-        self.snapcraft = snapcraft.to_path_buf();
-        self
-    }
-
-    /// Read the snap's current revisions and channel map from the documented API.
-    ///
-    /// The request carries the same scoped credential the upload uses. An
-    /// unauthenticated read would report whatever the endpoint chose to return
-    /// publicly, which is not evidence about a revision about to take a channel.
-    pub fn metadata(&self) -> Result<Value> {
-        let header = self.header_file()?;
-        let body = quiet_output(
-            &self.curl,
-            &[
-                "--silent".to_string(),
-                "--show-error".to_string(),
-                "--fail".to_string(),
-                "--header".to_string(),
-                "Accept: application/json".to_string(),
-                // The macaroon is passed through a private header file, never as
-                // an argument: a process command line is readable through /proc.
-                format!("--header@{}", header.0.display()),
-                // The channel-map document carries BOTH the revision list and the
-                // channel map; the revisions-only endpoint has no channel rows,
-                // so reading it would make a channel confirmation impossible.
-                format!("https://dashboard.snapcraft.io/api/v2/snaps/{SNAP}/channel-map"),
-            ],
-            &self.workdir,
-            &store_environment()?,
-        )?;
-        let document = storage::parse_json(body.as_bytes())?;
-        for field in ["revisions", "channel-map"] {
-            if document[field].as_array().is_none() {
-                return Err(format!("Store metadata has no {field}").into());
-            }
-        }
-        Ok(document)
-    }
-
-    /// A private file holding the `Authorization` header for `curl`.
-    ///
-    /// Writing the credential to a mode-0600 file keeps it out of the process
-    /// argument list, where any local reader could see it through `/proc`. The
-    /// file is removed when the returned value is dropped, on success and on
-    /// error alike, so the credential does not outlive the request in the
-    /// work directory.
-    fn header_file(&self) -> Result<CredentialFile> {
-        let path = self.workdir.join("store-authorization.header");
-        storage::atomic_write(
-            &self.workdir,
-            Path::new(&path.file_name().ok_or("header file has no name")?),
-            format!("Authorization: {}\n", self.authorization()?).as_bytes(),
-            0o600,
-        )?;
-        Ok(CredentialFile(path))
-    }
-
-    /// The value used for the API's `Authorization` header: the root macaroon
-    /// and the discharge bound to it. It is never logged or placed in an error.
-    fn authorization(&self) -> Result<String> {
-        crate::store_credentials::authorization(&self.credentials)
-    }
-}
-
-impl Destinations for SnapStore {
-    fn latest_stable(&mut self) -> Result<Option<Value>> {
-        Ok(None)
-    }
-    // The rolling marker is a GitHub release body, not Store state: the Store
-    // only ever learns whether a nightly succeeded, never that it did.
-    fn marker(&mut self) -> Result<Option<Value>> {
-        Ok(None)
-    }
-    fn roll(&mut self, _record: &Value, _assets: &BTreeMap<String, PathBuf>) -> Result<()> {
-        Err("the Snap Store cannot roll the nightly marker".into())
-    }
-    fn record(&mut self, _tag: &str) -> Result<Option<Value>> {
-        Ok(None)
-    }
-    fn prepare(&mut self, _record: &Value, _assets: &BTreeMap<String, PathBuf>) -> Result<()> {
-        Ok(())
-    }
-    fn publish(&mut self, _record: &Value) -> Result<()> {
-        Ok(())
-    }
-
-    fn ensure(
-        &mut self,
-        path: &Path,
-        version: &str,
-        channel: &str,
-        architecture: &str,
-    ) -> Result<()> {
-        if !crate::promotion::ARCHITECTURES.contains(&architecture) {
-            return Err("unsupported Store architecture".into());
-        }
-        let expected = sha3::hex(fs::File::open(path)?)?;
-
-        // Reconcile against what the Store already serves before uploading.
-        // Re-uploading a revision that already matches would create a second
-        // revision for the same bytes and make "the highest matching revision"
-        // ambiguous.
-        let mut metadata = self.metadata()?;
-        let mut revisions = matching_revisions(&metadata, version, architecture);
-        if revisions.is_empty() {
-            quiet_output(
-                &self.snapcraft,
-                &["upload".into(), path.display().to_string()],
-                &self.workdir,
-                &store_environment()?,
-            )
-            .map_err(|_| "Store upload failed; retry reconciles already uploaded revisions")?;
-            metadata = self.metadata()?;
-            revisions = matching_revisions(&metadata, version, architecture);
-        }
-        // Every candidate for this version/architecture must carry our digest.
-        // Accepting one that matches while another conflicts would let a later
-        // retry pick the wrong revision.
-        if revisions.is_empty()
-            || revisions
-                .iter()
-                .any(|revision| revision["sha3-384"] != expected)
-        {
-            return Err(
-                "Store revision hash unavailable or conflicting; no channel is changed".into(),
-            );
-        }
-        let revision = revisions
-            .iter()
-            .filter_map(|revision| revision["revision"].as_u64())
-            .max()
-            .ok_or("Store revision number absent")?;
-
-        if !channel_is(&metadata, channel, architecture, revision) {
-            quiet_output(
-                &self.snapcraft,
-                &[
-                    "release".into(),
-                    SNAP.into(),
-                    revision.to_string(),
-                    channel.into(),
-                ],
-                &self.workdir,
-                &store_environment()?,
-            )?;
-        }
-        // Confirm the channel itself moved. Re-reading the revision would prove
-        // nothing: a correct revision can exist while the channel still points
-        // elsewhere, which is the failure this check exists to catch.
-        let refreshed = self.metadata()?;
-        if !channel_is(&refreshed, channel, architecture, revision) {
-            return Err("Store channel advancement was not observed".into());
-        }
-        Ok(())
-    }
-}
-
-/// Groups are shared by the release inventory and both adapters.
+/// Resolve artifact groups from a release record.
 pub fn groups_of(record: &Value) -> Result<BTreeMap<String, Group>> {
     crate::promotion::artifact_groups(record)
 }

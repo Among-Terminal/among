@@ -396,10 +396,8 @@ stable version/roles, and actual local artifact hashes. Missing approval refuses
 before input reads; malformed or extra assets and symlinks fail. Output explicitly
 states `published: false`: this command does not reconcile GitHub/Store or
 prove that protected environment rules are configured. Offline tests use clearly
-synthetic assets and gates, not real approval or compliance evidence. The
-publishing command is `release-promotion`; see
-[releasing](../../docs/releasing.md) for what it does and which of its paths are
-tested. No workflow schedules nightly publication.
+synthetic assets and gates. See [releasing](../../docs/releasing.md) for the
+GitHub draft process. The tool does not upload Snaps to the Store.
 
 ## Installed Snap host workflow (partial runtime port)
 

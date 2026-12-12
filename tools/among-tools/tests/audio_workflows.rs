@@ -42,7 +42,11 @@ fn both_native_architectures_transfer_artifact_bound_audio_probes() -> Result<()
             .ok_or("checkout missing")?;
         assert_eq!(
             checkout["with"]["ref"].as_str(),
-            Some("${{ github.event.pull_request.head.sha || github.sha }}")
+            Some(if job == "snap" {
+                "${{ github.sha }}"
+            } else {
+                "${{ github.event.pull_request.head.sha || github.sha }}"
+            })
         );
     }
     let host = &appimage["jobs"]["clean-host"];
@@ -61,7 +65,7 @@ fn both_native_architectures_transfer_artifact_bound_audio_probes() -> Result<()
     assert!(runtime.contains("check-audio-package snap-installed"));
     assert_eq!(
         snap["jobs"]["clean-runtime"]["if"].as_str(),
-        Some("${{ !cancelled() }}")
+        Some("${{ !cancelled() && (needs.snap.outputs.amd64 == 'ready' || needs.snap.outputs.arm64 == 'ready') }}")
     );
     assert!(runtime.contains("|| status=1"));
     assert!(runs(&snap["jobs"]["snap"]).contains("CARGO_BUILD_JOBS=1"));

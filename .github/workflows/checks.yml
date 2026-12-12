@@ -121,12 +121,13 @@ jobs:
         # Job-level env cannot read the runner context, so the root and the
         # Cargo home below it are exported for every later step from here.
         run: |
-          echo "AMONG_CHECK_ROOT=$RUNNER_TEMP/among-checks" >> "$GITHUB_ENV"
-          echo "CARGO_HOME=$RUNNER_TEMP/among-checks/ci-cargo" >> "$GITHUB_ENV"
-          # The sandbox tests must fail, not skip, when a runner cannot give
-          # full protection; their tables are kept as evidence.
-          echo "AMONG_REQUIRE_SANDBOX=1" >> "$GITHUB_ENV"
-          echo "AMONG_HOSTILE_REPORT=$RUNNER_TEMP/sandbox-evidence" >> "$GITHUB_ENV"
+          {
+            echo "AMONG_CHECK_ROOT=$RUNNER_TEMP/among-checks"
+            echo "CARGO_HOME=$RUNNER_TEMP/among-checks/ci-cargo"
+            # A runner without full sandbox protection must fail the checks.
+            echo "AMONG_REQUIRE_SANDBOX=1"
+            echo "AMONG_HOSTILE_REPORT=$RUNNER_TEMP/sandbox-evidence"
+          } >> "$GITHUB_ENV"
           mkdir -m 700 "$RUNNER_TEMP/among-checks"
       - name: Pinned Rust toolchain
         run: |
@@ -170,7 +171,8 @@ jobs:
           case "$exe" in "$PWD"/target/debug/deps/*) ;; *) exit 1 ;; esac
           test -x "$PWD/target/debug/examples/sandbox-hostile"
           reports="$RUNNER_TEMP/sandbox-evidence/container"
-          mkdir -p -m 777 "$reports"
+          mkdir -p "$RUNNER_TEMP/sandbox-evidence"
+          mkdir -m 777 "$reports"
           docker run --rm --user 4242:4242 --network none --cap-drop ALL \
             --security-opt no-new-privileges \
             --env AMONG_HOSTILE_CONTAINER=1 --env AMONG_REQUIRE_SANDBOX=1 \
@@ -249,8 +251,7 @@ jobs:
           cargo test --locked --manifest-path tools/among-tools/Cargo.toml --test native_sources --test apt_provenance --test apt_collect --test native_notices --test native_unpack
           cargo test --locked --manifest-path tools/among-tools/Cargo.toml --test source_delivery --test source_snapshot --test delivery_package --test notices
           # Promotion admission, the publication state machine (stable and nightly),
-          # the GitHub/Store destination rules and both adapters driven against
-          # stand-in gh, curl and snapcraft programs (adapter_processes).
+          # and the GitHub adapter driven by a local gh fixture.
           cargo test --locked --manifest-path tools/among-tools/Cargo.toml --test promotion --test promotion_nightly --test promotion_destinations --test release_policy --test adapter_processes --test promotion_preflight
           cargo test --locked --manifest-path tools/among-tools/Cargo.toml --test nightly
           tools/among-tools/target/release/among-tools check-release-metadata .
@@ -263,7 +264,8 @@ jobs:
       - name: Native source extraction and APT collection in disposable audit containers
         run: |
           docker build --file tools/among-tools/containers/Dockerfile.deb-selection --tag among-source-audit:ci .
-          set -- $(find tools/among-tools/target/debug/deps -maxdepth 1 -type f -executable -name 'native_unpack-*')
+          mapfile -d '' -t drivers < <(find tools/among-tools/target/debug/deps -maxdepth 1 -type f -executable -name 'native_unpack-*' -print0)
+          set -- "${drivers[@]}"
           test "$#" -eq 1
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
             --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,exec,mode=1777,size=128m \
@@ -272,7 +274,8 @@ jobs:
             "$PWD/$1" --ignored --exact actual_dpkg_source_extraction_records_build_inputs_and_refuses_owner_output --nocapture
           # APT collection rewrites the container's APT configuration, so it
           # runs as the container's root, still offline and without capabilities.
-          set -- $(find tools/among-tools/target/debug/deps -maxdepth 1 -type f -executable -name 'apt_collect-*')
+          mapfile -d '' -t drivers < <(find tools/among-tools/target/debug/deps -maxdepth 1 -type f -executable -name 'apt_collect-*' -print0)
+          set -- "${drivers[@]}"
           test "$#" -eq 1
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
             --user 0:0 --tmpfs /tmp:rw,exec,mode=1777,size=128m \

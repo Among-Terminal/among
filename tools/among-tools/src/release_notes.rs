@@ -116,6 +116,9 @@ pub fn render(
         "AppImage",
         &release_assets::appimage_asset,
     ));
+    body.push_str(&row("Linux with snapd", "Classic Snap", &|arch| {
+        release_assets::snap_names(arch)[0].clone()
+    }));
     for target in release_assets::DEB_TARGETS.iter().rev() {
         body.push_str(&row(os_name(target)?, "Binary archive", &|architecture| {
             release_assets::package_asset(target, architecture, "tar.gz")
@@ -137,6 +140,13 @@ Fedora:
 
 ```sh
 sudo dnf install ./among-terminal-fedora44-amd64.rpm
+```
+
+Local Snap (requires snapd and classic confinement). Verify the checksum first.
+The package has no Store assertion and runs with access to your system.
+
+```sh
+sudo snap install --dangerous --classic ./among-terminal-amd64.snap
 ```
 
 AppImage (needs FUSE from the `fuse3` package; installs nothing):
@@ -177,6 +187,7 @@ are not part of these checks.
 
 Built from commit [`{commit}`]({site}/commit/{commit}) by [this workflow run]({run_url}).
 Source RPMs: {srpms}. Sources of the libraries bundled in the AppImage: {sources}.
+Snap sources and their SHA-256 associations: {snap_sources}.
 Licences: [LICENSE]({site}/blob/{tag}/LICENSE), [NOTICE]({site}/blob/{tag}/NOTICE),
 [third-party notices]({site}/tree/{tag}/THIRD_PARTY).
 ",
@@ -185,6 +196,12 @@ Licences: [LICENSE]({site}/blob/{tag}/LICENSE), [NOTICE]({site}/blob/{tag}/NOTIC
             .join(", "),
         sources = release_assets::ARCHITECTURES
             .map(|architecture| link(&release_assets::source_archive_name(architecture)))
+            .join(", "),
+        snap_sources = release_assets::ARCHITECTURES
+            .map(|arch| {
+                let [_, bundle, association] = release_assets::snap_names(arch);
+                format!("{} ({})", link(&bundle), link(&association))
+            })
             .join(", "),
     ));
 

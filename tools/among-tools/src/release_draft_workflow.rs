@@ -10,7 +10,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 pub const PATH: &str = ".github/workflows/release-draft.yml";
-pub const CALLED: [(&str, &str); 3] = [
+pub const CALLED: [(&str, &str); 4] = [
+    ("snap", "./.github/workflows/snap-build.yml"),
     ("deb", "./.github/workflows/deb-release.yml"),
     ("rpm", "./.github/workflows/rpm-release.yml"),
     ("appimage", "./.github/workflows/appimage-release.yml"),
@@ -128,7 +129,7 @@ pub fn validate(document: &Value) -> Result<()> {
         .ok_or("release draft jobs missing")?;
     require(
         jobs.keys().map(String::as_str).collect::<BTreeSet<_>>()
-            == BTreeSet::from(["verify-ref", "deb", "rpm", "appimage", "assemble", "draft"]),
+            == BTreeSet::from(["verify-ref", "deb", "rpm", "appimage", "snap", "assemble", "draft"]),
         "release draft workflow must consist of the ref check, the package calls, assembly and draft jobs",
     )?;
     let read = json!({"contents":"read"});
@@ -150,8 +151,7 @@ pub fn validate(document: &Value) -> Result<()> {
     let check = script(verify)?;
     for required in [
         "set -euo pipefail",
-        "!= workflow_dispatch",
-        "refs/tags/v?*) ;;",
+        r#"[[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]"#,
         "git rev-parse \"$GITHUB_REF^{commit}\"",
         "[ \"$commit\" = \"$GITHUB_SHA\" ]",
         "git merge-base --is-ancestor \"$GITHUB_SHA\" refs/remotes/origin/main",

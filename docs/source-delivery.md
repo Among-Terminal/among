@@ -1,7 +1,10 @@
 # Source delivery, rebuilding and library modification
 
-Publish `among-source-materials.tar` and `source-association.json` alongside the
-exact Snap named by its SHA-256 in the association. Keep those source assets
+The GitHub release includes `among-terminal-<arch>-snap-sources.tar` and
+`among-terminal-<arch>-snap-association.json` alongside the exact Snap named
+by its SHA-256 in the association. The local packaging command uses
+`among-source-materials.tar` and `source-association.json` before the release
+job sets the final names and rechecks the association. Keep those source assets
 available for every binary revision: a rolling nightly must not erase a previous
 revision's corresponding-source access. Mirror/preserve per-commit source assets
 before replacing a rolling preview. Do not substitute a generic upstream URL.
@@ -106,7 +109,9 @@ among-tools package-source-delivery candidate.snap original-source.tar native-au
 The command authenticates repository indices and input digests, compares native
 notices against prime, and reads actual SquashFS executable/plugin/metadata bytes
 before creating output. The archive uses regular, normalized members and resolves
-only contained common-license aliases. `builder-python.txt` is preserved external
+only contained common-license aliases. Hosted builds include the workflow file,
+installed build Snaps, package versions and the snapshot receipt in the archive.
+In older container builds `builder-python.txt` is preserved external
 Snapcraft environment evidence, not a dependency of project tooling. These inputs
 still need a public privacy review before distributing the resulting archive.
 

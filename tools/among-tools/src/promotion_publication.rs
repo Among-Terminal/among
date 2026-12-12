@@ -1,21 +1,6 @@
-//! The publication destination a real promotion talks to.
-//!
-//! `promotion::Destinations` is deliberately split so the state machine can be
-//! exercised against fakes. A release needs one object, though: the same run
-//! creates a GitHub release, publishes it, and then makes the Store serve the
-//! same bytes. This type composes the two concrete adapters so a caller cannot
-//! accidentally drive one without the other.
-//!
-//! The split is by responsibility, not by convenience. Release identity,
-//! provenance and the rolling marker belong to GitHub; the channel, the
-//! revision and the digest belong to the Store. Neither is a fallback for the
-//! other, and this type refuses to invent behaviour when one is unavailable.
+//! Offline admission checks for Snap build records and their sources.
 
-use crate::{
-    promotion::{self, Destinations},
-    promotion_destinations::{GitHubRelease, SnapStore},
-    Result,
-};
+use crate::{promotion, Result};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -24,60 +9,6 @@ use std::{
 
 /// The protected branch every published commit must already be on.
 const MAIN_REF: &str = "refs/remotes/origin/main";
-
-/// GitHub for release identity and the rolling marker, Store for the channel.
-pub struct Publication {
-    github: GitHubRelease,
-    store: SnapStore,
-}
-
-impl Publication {
-    /// Build both destinations. Both credentials are required up front so a
-    /// run cannot discover a missing credential halfway through, after the
-    /// release exists but before the channel moves.
-    pub fn new(repository: &str, workdir: &Path) -> Result<Self> {
-        Ok(Self {
-            github: GitHubRelease::new(repository, workdir)?,
-            store: SnapStore::new(workdir)?,
-        })
-    }
-}
-
-impl Destinations for Publication {
-    fn latest_stable(&mut self) -> Result<Option<Value>> {
-        self.github.latest_stable()
-    }
-
-    fn marker(&mut self) -> Result<Option<Value>> {
-        self.github.marker()
-    }
-
-    fn record(&mut self, tag: &str) -> Result<Option<Value>> {
-        self.github.record(tag)
-    }
-
-    fn prepare(&mut self, record: &Value, assets: &BTreeMap<String, PathBuf>) -> Result<()> {
-        self.github.prepare(record, assets)
-    }
-
-    fn publish(&mut self, record: &Value) -> Result<()> {
-        self.github.publish(record)
-    }
-
-    fn roll(&mut self, record: &Value, assets: &BTreeMap<String, PathBuf>) -> Result<()> {
-        self.github.roll(record, assets)
-    }
-
-    fn ensure(
-        &mut self,
-        path: &Path,
-        version: &str,
-        channel: &str,
-        architecture: &str,
-    ) -> Result<()> {
-        self.store.ensure(path, version, channel, architecture)
-    }
-}
 
 /// Everything a publication needs before any endpoint is contacted.
 ///
