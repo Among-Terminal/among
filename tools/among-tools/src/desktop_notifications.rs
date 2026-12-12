@@ -180,7 +180,8 @@ mod tests {
     #[test]
     fn replacing_the_original_path_cannot_change_the_enumerated_and_executed_snapshot() -> Result<()>
     {
-        let base = storage::private_directory(&crate::scratch::root()?, "desktop-snapshot-unit")?;
+        let base =
+            storage::private_directory(&crate::scratch::fixture_root()?, "desktop-snapshot-unit")?;
         let original = base.join("original");
         let replacement = base.join("replacement");
         for (path, replace) in [(&original, false), (&replacement, true)] {
@@ -237,8 +238,10 @@ mod tests {
 
     #[test]
     fn snapshot_refuses_links_and_non_regular_or_non_executable_inputs() -> Result<()> {
-        let base =
-            storage::private_directory(&crate::scratch::root()?, "desktop-snapshot-refusal")?;
+        let base = storage::private_directory(
+            &crate::scratch::fixture_root()?,
+            "desktop-snapshot-refusal",
+        )?;
         let plain = base.join("plain");
         fs::write(&plain, b"not executable")?;
         assert!(snapshot_executable(&plain, &base).is_err());

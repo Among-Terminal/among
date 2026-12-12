@@ -66,6 +66,37 @@ pub fn private_directory(root: &Path, prefix: &str) -> Result<PathBuf> {
     Err("private directory collision limit reached".into())
 }
 
+/// A newly reserved scratch directory, removed on early returns as well.
+pub struct TemporaryDirectory(PathBuf);
+
+impl TemporaryDirectory {
+    pub fn new(prefix: &str) -> Result<Self> {
+        private_directory(&std::env::temp_dir(), prefix).map(Self)
+    }
+}
+
+impl AsRef<Path> for TemporaryDirectory {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for TemporaryDirectory {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TemporaryDirectory {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            eprintln!("cannot remove {}: {error}", self.0.display());
+        }
+    }
+}
+
 pub fn relative_path(path: &Path) -> Result<()> {
     if path.as_os_str().is_empty()
         || !path

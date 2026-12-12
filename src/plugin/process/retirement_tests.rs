@@ -58,8 +58,7 @@ fn load(cpu: usize) -> Load {
 }
 
 fn root() -> PathBuf {
-    let path = std::env::var_os("AMONG_CHECK_ROOT")
-        .map(PathBuf::from)
+    let path = crate::plugin::fixture_evidence()
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/plugin-retirement"))
         .join(format!("retirement-{}", glib::uuid_string_random()));
     std::fs::create_dir_all(&path).unwrap();

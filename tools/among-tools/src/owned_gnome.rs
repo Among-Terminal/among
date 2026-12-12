@@ -597,7 +597,8 @@ mod tests {
 
     #[test]
     fn a_real_owned_timeout_retains_its_original_error_and_evidence_path() -> Result<()> {
-        let base = storage::private_directory(&crate::scratch::root()?, "gnome-timeout-unit")?;
+        let base =
+            storage::private_directory(&crate::scratch::fixture_root()?, "gnome-timeout-unit")?;
         let log = File::create(base.join("child.log"))?;
         let env = BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]);
         let mut child =

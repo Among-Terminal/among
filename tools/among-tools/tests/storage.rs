@@ -5,6 +5,22 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+#[test]
+fn temporary_directory_removes_its_contents_but_not_its_peer() -> among_tools::Result<()> {
+    let peer = storage::TemporaryDirectory::new("among-storage-peer")?;
+    let sentinel = peer.join("keep");
+    fs::write(&sentinel, b"preserved")?;
+    let path = {
+        let scratch = storage::TemporaryDirectory::new("among-storage-peer")?;
+        fs::write(scratch.join("metadata"), b"partial")?;
+        symlink(&sentinel, scratch.join("link"))?;
+        scratch.to_path_buf()
+    };
+    assert!(!path.try_exists()?);
+    assert_eq!(fs::read(sentinel)?, b"preserved");
+    Ok(())
+}
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {

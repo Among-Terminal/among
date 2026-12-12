@@ -123,7 +123,7 @@ fn desktop_contract_runs_in_the_required_native_jobs_on_both_ubuntu_architecture
 fn actual_application_listings_require_the_desktop_case_while_other_binaries_do_not(
 ) -> among_tools::Result<()> {
     let base = among_tools::storage::private_directory(
-        &among_tools::scratch::root()?,
+        &among_tools::scratch::fixture_root()?,
         "desktop-listing-contract",
     )?;
     for missing in [false, true] {

@@ -397,11 +397,9 @@ fn validate_png(bytes: Vec<u8>) -> Result<Vec<u8>, Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin::FixtureRoot;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT: AtomicU64 = AtomicU64::new(0);
 
     fn inspect(root: &Path, identity: ManagedIdentity) -> Result<Inspected, Problem> {
         super::inspect(&data::owned_directory(root)?, root, identity)
@@ -411,15 +409,9 @@ mod tests {
         json!({"schema_version":1,"id":"sample","version":"2026.10","name":"Sample","description":"Static data","entrypoint":"bin/plugin","api":{"major":1,"minor":2},"required_features":["status"],"optional_features":["future.optional"]})
     }
 
-    fn root() -> PathBuf {
-        let base = std::env::var_os("AMONG_CHECK_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir().join("opencode"));
-        let path = base.join(format!(
-            "manifest-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+    fn root() -> FixtureRoot {
+        let fixture = FixtureRoot::new("manifest");
+        let path = fixture.path.clone();
         std::fs::create_dir_all(path.join("bin")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::set_permissions(path.join("bin"), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -442,7 +434,7 @@ mod tests {
             std::fs::Permissions::from_mode(0o700),
         )
         .unwrap();
-        path
+        fixture
     }
 
     #[test]
@@ -508,7 +500,8 @@ mod tests {
 
     #[test]
     fn static_inspection_checks_containment_and_does_not_execute_a_probe() {
-        let path = root();
+        let fixture = root();
+        let path = fixture.path.clone();
         let before = std::fs::read(path.join("among-plugin.json")).unwrap();
         let inspected =
             inspect(&path, ManagedIdentity::new(123, "sample".into()).unwrap()).unwrap();
@@ -528,7 +521,8 @@ mod tests {
 
     #[test]
     fn parent_links_hardlinks_special_files_and_non_executables_are_not_resources() {
-        let path = root();
+        let fixture = root();
+        let path = fixture.path.clone();
         let identity = ManagedIdentity::new(123, "sample".into()).unwrap();
         std::fs::set_permissions(
             path.join("bin/plugin"),
@@ -586,7 +580,8 @@ mod tests {
 
     #[test]
     fn optional_corrupt_icons_fall_back_but_never_expand_pixel_budgets() {
-        let path = root();
+        let fixture = root();
+        let path = fixture.path.clone();
         let mut value = sample();
         value["icon"] = json!("icon.png");
         std::fs::write(path.join("among-plugin.json"), value.to_string()).unwrap();

@@ -414,7 +414,9 @@ fn only_the_application_data_directory_is_forbidden_not_a_lookalike_sibling() ->
 
 #[test]
 fn the_package_creates_no_application_data_directory() -> Result<()> {
-    let spec = spec_of(&fixture()?);
+    let root = fixture()?;
+    let spec = spec_of(&root);
+    fs::remove_dir_all(root)?;
     assert!(
         !spec.contains("_datadir}/among"),
         "a fresh package must create or own nothing under /usr/share/among"

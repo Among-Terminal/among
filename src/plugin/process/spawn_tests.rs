@@ -3,9 +3,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 fn busy_executable() -> (PathBuf, Command, std::fs::File) {
-    let root = std::env::var_os("AMONG_CHECK_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("opencode"))
+    let root = crate::plugin::fixture_evidence()
+        .unwrap_or_else(std::env::temp_dir)
         .join(format!("among-busy-exec-{}", glib::uuid_string_random()));
     std::fs::create_dir_all(&root).unwrap();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();

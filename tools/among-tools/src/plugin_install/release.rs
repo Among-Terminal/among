@@ -983,7 +983,7 @@ mod tests {
     use std::time::Duration;
 
     fn fixture() -> Result<PathBuf> {
-        let root = crate::scratch::root()?;
+        let root = crate::scratch::fixture_root()?;
         storage::private_directory(&root, "fetch-diagnostic")
     }
 

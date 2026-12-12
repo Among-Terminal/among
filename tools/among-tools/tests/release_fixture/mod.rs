@@ -4,11 +4,7 @@
 #![allow(dead_code)]
 
 use among_tools::{storage, Result};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{fs, path::Path, process::Command};
 
 pub fn git(root: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("/usr/bin/git")
@@ -75,8 +71,8 @@ pub fn write_version_files(root: &Path, version: &str) -> Result<()> {
 
 /// A repository on `main` with the version files at `version`, tagged
 /// `v<tagged>` on its first commit.
-pub fn repository(version: &str, tagged: &str) -> Result<PathBuf> {
-    let root = storage::private_directory(&std::env::temp_dir(), "among-release-fixture")?;
+pub fn repository(version: &str, tagged: &str) -> Result<storage::TemporaryDirectory> {
+    let root = storage::TemporaryDirectory::new("among-release-fixture")?;
     git(&root, &["init", "-q", "-b", "main"])?;
     write_version_files(&root, version)?;
     git(&root, &["add", "."])?;

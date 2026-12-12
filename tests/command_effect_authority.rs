@@ -12,7 +12,7 @@ use std::os::unix::{fs::DirBuilderExt, net::UnixStream, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 #[path = "support/notification_command.rs"]
 mod support;
@@ -272,45 +272,10 @@ impl Case {
     }
 }
 
-/// Removes the test's directory when the test ends, unless the caller named the
-/// directory with `AMONG_COMMAND_TEST_ROOT` to keep the evidence.
-struct Evidence {
-    root: PathBuf,
-    keep: bool,
-}
-
-impl Drop for Evidence {
-    fn drop(&mut self) {
-        if !self.keep {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-}
-
 #[test]
 fn migrated_runtime_remove_and_drop_revoke_exec_readers_and_actual_service_without_owner_poll() {
-    let named = std::env::var_os("AMONG_COMMAND_TEST_ROOT").map(PathBuf::from);
-    let parent = named.clone().unwrap_or_else(std::env::temp_dir);
-    fs::create_dir_all(&parent).unwrap();
-    let root = directory(
-        &parent,
-        &format!(
-            "actual-runtime-effect-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ),
-    );
-    let _evidence = Evidence {
-        root: root.clone(),
-        keep: named.is_some(),
-    };
-    println!(
-        "actual Runtime/service + exec reader evidence: {}",
-        root.display()
-    );
+    let evidence = support::Evidence::new("actual-runtime-effect", None);
+    let root = evidence.root.clone();
     let executable = support::compile_fixture(&root);
     for mutation in ["remove", "drop-borrowed", "remove-without-owner-cleanup"] {
         let output = directory(&root, mutation);

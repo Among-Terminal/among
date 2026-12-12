@@ -77,8 +77,7 @@ impl Fixture {
         alter: impl FnOnce(&mut Value, &std::path::Path),
         confine: bool,
     ) -> Self {
-        let root = std::env::var_os("AMONG_CHECK_ROOT")
-            .map(PathBuf::from)
+        let root = crate::plugin::fixture_evidence()
             .unwrap_or_else(|| {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/notification-api-evidence")
             })

@@ -52,6 +52,19 @@ pub fn root() -> Result<PathBuf> {
     create(&resolve(&std::env::vars_os().collect())?)
 }
 
+/// Test fixtures treat an empty evidence request as unset. CLI callers use
+/// `root` so they still reject an invalid explicitly configured destination.
+pub fn fixture_root() -> Result<PathBuf> {
+    let mut env = std::env::vars_os().collect::<BTreeMap<_, _>>();
+    if env
+        .get(OsStr::new(VARIABLE))
+        .is_some_and(|path| path.is_empty())
+    {
+        env.remove(OsStr::new(VARIABLE));
+    }
+    create(&resolve(&env)?)
+}
+
 /// Creates `path` like `root` does and returns its canonical form.
 pub fn create(path: &Path) -> Result<PathBuf> {
     fs::DirBuilder::new()

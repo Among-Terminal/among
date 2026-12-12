@@ -10,21 +10,24 @@ extern "C" {
     fn raise(signal: i32) -> i32;
 }
 
+// Readers use the file's appearance as the signal that its PID can be parsed.
+fn publish_pid(root: &Path, role: &str, pid: u32, value: u32) {
+    let staging = root.join(format!(".{role}-{pid}"));
+    fs::write(&staging, value.to_string()).unwrap();
+    fs::rename(staging, root.join(format!("{role}-{pid}"))).unwrap();
+}
+
 fn main() {
     let arguments: Vec<_> = std::env::args().collect();
     let mode = &arguments[1];
     let root = Path::new(&arguments[2]);
     let pid = std::process::id();
-    fs::write(
-        root.join(format!("supervisor-{pid}")),
-        unsafe { getppid() }.to_string(),
-    )
-    .unwrap();
+    publish_pid(root, "supervisor", pid, unsafe { getppid() } as u32);
     if mode == "child" || mode == "grandchild" {
         unsafe {
             signal(15, 1);
         }
-        fs::write(root.join(format!("child-{pid}")), pid.to_string()).unwrap();
+        publish_pid(root, "child", pid, pid);
         if mode == "child" {
             spawn(root, "grandchild");
         }
@@ -32,7 +35,7 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
-    fs::write(root.join(format!("started-{pid}")), pid.to_string()).unwrap();
+    publish_pid(root, "started", pid, pid);
     if mode == "hang" || mode == "tree" {
         unsafe {
             signal(15, 1);
