@@ -395,9 +395,15 @@ builds replacement official plugin executables.
 `among-tools prepare-official-plugin-inputs <new-directory>` validates the numeric
 repository/publisher, complete bounded release inventory and full tag chain. It
 downloads the schema2 catalogue through its observed asset ID and checks its size
-and digest before parsing; package names, sizes and digests must match that same
-release. Native archive members, ELF architecture and the common source delivery
-are checked without replacing them with host-built executables. Repository,
+and digest before parsing. Each package must match its owning release on both
+architectures. For a stable catalogue, the tool resolves each distinct earlier
+release by numeric ID and exact tag, checks its immutable stable status, and
+verifies the package revision against its commit. A carried package cannot
+also appear in the current release. At least one package must belong to the
+current release. The tool records the earlier observations in `carried` and
+keeps each source archive as `source-<release-id>.tar.gz`. Native members,
+ELF architecture and `SOURCE.json` are checked against the owning release.
+Pinned prereleases, synthetic candidates and local exports remain self-contained. Repository,
 latest, assets and the complete tag chain are re-observed after transfer; drift
 refuses preparation. It retains downloads and emits schema2 `inputs.json` with
 the observed numeric IDs, snapshot and binding, not installed receipts or grants.

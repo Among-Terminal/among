@@ -113,7 +113,8 @@ pub fn replay(profile: &Path, destination: &Path) -> Result<()> {
         };
         let source = &receipt["source"];
         let binding = &source["release_binding"];
-        let asset = release::observed_asset(&inputs, text(artifact, "asset")?)?;
+        let inputs = release::holder(&inputs, version)?;
+        let asset = release::observed_asset(inputs, text(artifact, "asset")?)?;
         let key = format!("github:1431055733/{id}");
         let local = &consent["plugins"][&key];
         if receipt["repository_id"] != 1431055733u64

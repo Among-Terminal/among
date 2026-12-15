@@ -10,9 +10,11 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod carried;
 #[cfg(test)]
 pub(crate) mod fixture;
 mod observation;
+pub use carried::holder;
 pub use observation::select;
 pub mod published;
 
@@ -465,6 +467,7 @@ pub fn verify(root: &Path) -> Result<Value> {
         _ => return Err("unsupported native architecture".into()),
     };
     for (version, artifact) in select(&catalogue, architecture)? {
+        let owner = holder(&inputs, version)?;
         let id = text(&version["manifest"], "id")?;
         let matches = inputs["plugins"]
             .as_array()
@@ -479,9 +482,9 @@ pub fn verify(root: &Path) -> Result<Value> {
         let entrypoint = text(&version["manifest"], "entrypoint")?;
         let binary = storage::safe_path(&directory, Path::new(entrypoint))?;
         if plugin["version"] != version["manifest"]["version"]
-            || plugin["revision"] != inputs["source_revision"]
-            || plugin["release_id"] != inputs["release_id"]
-            || plugin["asset_id"] != observed_asset(&inputs, text(artifact, "asset")?)?["id"]
+            || plugin["revision"] != owner["source_revision"]
+            || plugin["release_id"] != owner["release_id"]
+            || plugin["asset_id"] != observed_asset(owner, text(artifact, "asset")?)?["id"]
             || plugin["sha256"] != artifact["sha256"]
             || plugin["manifest_sha256"] != version["manifest_sha256"]
             || plugin["binary"] != json!(binary)
@@ -519,9 +522,9 @@ pub fn verify(root: &Path) -> Result<Value> {
         let source =
             storage::parse_json(&regular_bytes(&directory.join("SOURCE.json"), 64 * 1024)?)?;
         if source["repository_id"] != inputs["repository_id"]
-            || source["revision"] != inputs["source_revision"]
-            || source["source_archive"] != inputs["source_archive"]
-            || source["source_sha256"] != inputs["source_sha256"]
+            || source["revision"] != owner["source_revision"]
+            || source["source_archive"] != owner["source_archive"]
+            || source["source_sha256"] != owner["source_sha256"]
         {
             return Err("package source delivery disagrees with the observed release".into());
         }
@@ -531,6 +534,13 @@ pub fn verify(root: &Path) -> Result<Value> {
         number(&inputs, "source_size")?,
         text(&inputs, "source_sha256")?,
     )?;
+    for owner in inputs["carried"].as_array().into_iter().flatten() {
+        checked_bytes(
+            &root.join(format!("source-{}.tar.gz", number(owner, "release_id")?)),
+            number(owner, "source_size")?,
+            text(owner, "source_sha256")?,
+        )?;
+    }
     Ok(inputs)
 }
 
@@ -776,12 +786,15 @@ pub fn prepare_channel(destination: &Path, channel: Channel) -> Result<PathBuf> 
         text(catalogue_asset, "sha256")?,
     )?)?;
     let (binding, chain) = resolve(&root, &snapshot, "initial")?;
+    let references = carried::references(&snapshot, &select(&catalogue, &architecture)?)?;
+    let observations = carried::observe(&root, &references, "initial")?;
     let (inputs, catalogue) = assemble(
         &root,
         &architecture,
         &snapshot,
         catalogue,
         (&binding, &chain),
+        &observations,
         |asset, name, maximum| download(&root, asset, name, maximum),
     )?;
     observation::validate(&inputs, &catalogue, &architecture)?;
@@ -791,6 +804,7 @@ pub fn prepare_channel(destination: &Path, channel: Channel) -> Result<PathBuf> 
     if inputs["release_snapshot"] != final_snapshot
         || inputs["release_binding"] != final_binding
         || inputs["tag_chain"] != final_chain
+        || observations != carried::observe(&root, &references, "final")?
     {
         return Err(
             "official source/latest/assets/tag changed during preparation; review again".into(),
@@ -852,6 +866,7 @@ pub fn prepare_candidate(assets: &Path, destination: &Path) -> Result<PathBuf> {
         &snapshot,
         catalogue,
         (&binding, &chain),
+        &[],
         |asset, name, _| {
             let target = storage::safe_path(&root, Path::new(name))?;
             fs::copy(assets.join(text(asset, "name")?), &target)?;
@@ -894,23 +909,27 @@ fn seal(root: &Path, inputs: &Value) -> Result<PathBuf> {
     Ok(root.to_path_buf())
 }
 
-// Everything derived from one observed release; `transfer` supplies its bytes.
+// Validate the full inventory before transferring any selected package.
 fn assemble(
     root: &Path,
     architecture: &str,
     snapshot: &Value,
     catalogue: Value,
     (binding, chain): (&Value, &Value),
+    observations: &[Value],
     transfer: impl Fn(&Value, &str, u64) -> Result<PathBuf>,
 ) -> Result<(Value, Value)> {
-    let catalogue_asset = observation::asset(snapshot, "among-plugins.json")?;
-    let revision = text(binding, "commit")?;
-    let source_name = format!("source-{revision}.tar.gz");
-    let source = observation::asset(snapshot, &source_name)?;
+    let mut inputs = carried::facts(snapshot, binding, chain)?;
+    if !observations.is_empty() {
+        inputs["carried"] = json!(observations);
+    }
     let selections = select(&catalogue, architecture)?;
+    carried::validate(&inputs, &selections)?;
     // Both native declarations must bind even though this runner transfers one.
     for (version, _) in &selections {
-        if version["revision"] != revision {
+        let owner = holder(&inputs, version)?;
+        let snapshot = &owner["release_snapshot"];
+        if version["revision"] != owner["source_revision"] {
             return Err("catalogue source differs from the resolved release tag".into());
         }
         for artifact in version["artifacts"].as_array().ok_or("artifacts absent")? {
@@ -922,6 +941,9 @@ fn assemble(
     }
     let mut plugins = Vec::new();
     for (version, artifact) in selections {
+        let owner = holder(&inputs, version)?;
+        let snapshot = &owner["release_snapshot"];
+        let revision = &owner["source_revision"];
         let id = text(&version["manifest"], "id")?;
         let selected = observation::asset(snapshot, text(artifact, "asset")?)?;
         let package = transfer(selected, &format!("{id}.tar.gz"), 64 * 1024 * 1024)?;
@@ -963,13 +985,24 @@ fn assemble(
             "sha256":artifact["sha256"],"manifest_sha256":version["manifest_sha256"],
             "entrypoint":entrypoint,"binary":binary,"binary_sha256":member["sha256"],"architecture":architecture}));
     }
-    transfer(source, "source.tar.gz", 32 * 1024 * 1024)?;
-    let inputs = json!({"schema_version":2,"kind":"published_release_inputs_not_installed",
-        "repository_id":REPOSITORY,"publisher_id":PUBLISHER,"catalogue_revision":revision,
-        "catalogue_sha256":catalogue_asset["sha256"],"catalogue_size":catalogue_asset["size"],
-        "source_revision":revision,"release_id":snapshot["id"],"release_snapshot":snapshot,
-        "release_binding":binding,"tag_chain":chain,"architecture":architecture,"plugins":plugins,
-        "source_archive":source_name,"source_asset_id":source["id"],"source_size":source["size"],"source_sha256":source["sha256"]});
+    transfer(
+        observed_asset(&inputs, text(&inputs, "source_archive")?)?,
+        "source.tar.gz",
+        32 * 1024 * 1024,
+    )?;
+    for owner in observations {
+        transfer(
+            observed_asset(owner, text(owner, "source_archive")?)?,
+            &format!("source-{}.tar.gz", number(owner, "release_id")?),
+            32 * 1024 * 1024,
+        )?;
+    }
+    inputs["schema_version"] = json!(2);
+    inputs["kind"] = json!("published_release_inputs_not_installed");
+    inputs["repository_id"] = json!(REPOSITORY);
+    inputs["publisher_id"] = json!(PUBLISHER);
+    inputs["architecture"] = json!(architecture);
+    inputs["plugins"] = json!(plugins);
     Ok((inputs, catalogue))
 }
 
